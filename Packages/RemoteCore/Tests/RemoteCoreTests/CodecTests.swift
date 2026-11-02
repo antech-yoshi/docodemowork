@@ -1,0 +1,139 @@
+import CryptoKit
+import XCTest
+@testable import RemoteCore
+
+final class CodecTests: XCTestCase {
+    func testByteReaderHandlesSlices() throws {
+        var w = ByteWriter()
+        w.u8(0xAA)
+        w.u16(0x1234)
+        w.u32(0xDEAD_BEEF)
+        w.u64(0x0102_0304_0506_0708)
+        w.f32(1.5)
+        w.f64(-2.25)
+        w.string("日本語テキスト")
+        w.bytes(Data([1, 2, 3]))
+        let padded = Data([9, 9, 9]) + w.data
+        let slice = padded[3...]
+        var r = ByteReader(slice)
+        XCTAssertEqual(try r.u8(), 0xAA)
+        XCTAssertEqual(try r.u16(), 0x1234)
+        XCTAssertEqual(try r.u32(), 0xDEAD_BEEF)
+        XCTAssertEqual(try r.u64(), 0x0102_0304_0506_0708)
+        XCTAssertEqual(try r.f32(), 1.5)
+        XCTAssertEqual(try r.f64(), -2.25)
+        XCTAssertEqual(try r.string(), "日本語テキスト")
+        XCTAssertEqual(try r.bytes(), Data([1, 2, 3]))
+        XCTAssertTrue(r.isAtEnd)
+        XCTAssertThrowsError(try r.u8())
+    }
+
+    func testWireMessagesRoundTrip() throws {
+        let status = HostStatus(
+            hostName: "Mac mini", osVersion: "26.1", screenRecordingGranted: true, accessibilityGranted: false,
+            screenLocked: false, displayAsleep: false,
+            displays: [DisplayInfo(id: 1, name: "Studio Display", width: 2560, height: 1440, scale: 2, isMain: true)],
+            activeDisplayID: 1, clipboardAllowed: true, unlockAllowed: true, warnings: [.spacesShortcutDisabled]
+        )
+        let messages: [WireMessage] = [
+            .pointerMove(dx: 1.25, dy: -3.5),
+            .pointerAbsolute(x: 0.5, y: 0.25),
+            .mouseButton(.right, isDown: true, modifiers: [.command, .shift]),
+            .scroll(dx: 0, dy: 12.5, phase: .began),
+            .key(code: MacKey.c, isDown: false, modifiers: .command),
+            .videoAck(frameNumber: 42),
+            .ping(sequence: 7, time: 123_456_789),
+            .pong(sequence: 7, time: 123_456_789),
+            .cursor(x: 0.1, y: 0.9),
+            .videoFrame(VideoFrame(frameNumber: 3, ptsMicros: 99, isKeyframe: true, data: Data(repeating: 7, count: 1000))),
+            .audioPacket(AudioPacket(sequence: 5, ptsMicros: 77, data: Data([1, 2, 3]))),
+            .control(.text("こんにちは")),
+            .control(.keyCombo(KeyCombo(keyCode: MacKey.v, modifiers: .command))),
+            .control(.systemAction(.missionControl)),
+            .control(.streamSettings(StreamSettings(preset: .saver, audioEnabled: true))),
+            .control(.scrollFling(vx: 100, vy: -200)),
+            .control(.hostStatus(status)),
+            .control(.videoConfig(VideoConfig(displayID: 1, width: 1920, height: 1080, parameterSets: [Data([0x67, 1]), Data([0x68, 2])]))),
+            .control(.audioConfig(AudioConfig(sampleRate: 48000, channels: 2, framesPerPacket: 1024, magicCookie: Data([1])))),
+            .control(.notice(Notice(.warning, "注意"))),
+            .control(.bye(.userDisconnect)),
+            .control(.unlock(password: "p@ss")),
+            .control(.releaseAll),
+        ]
+        for message in messages {
+            let decoded = try WireMessage.decode(try message.encode())
+            XCTAssertEqual(decoded, message)
+        }
+    }
+
+    func testUnknownTypeIsRejected() {
+        XCTAssertThrowsError(try WireMessage.decode(Data([0xFF, 0, 0])))
+    }
+
+    func testPairingLinkRoundTrip() throws {
+        let digest = DeviceIdentity.generate().publicKeyDigest
+        let link = PairingLink(hostName: "Yoshi の Mac mini", addresses: ["mac-mini.tail1234.ts.net", "100.101.102.103"], port: 47800, code: "123456", hostKeyDigest: digest)
+        let parsed = try XCTUnwrap(PairingLink(url: link.url))
+        XCTAssertEqual(parsed, link)
+        XCTAssertNil(PairingLink(url: URL(string: "https://example.com/pair?code=1")!))
+    }
+
+    func testTailscaleRanges() {
+        XCTAssertTrue(TailscaleAddress.isTailscale("100.64.0.1"))
+        XCTAssertTrue(TailscaleAddress.isTailscale("100.127.255.254"))
+        XCTAssertFalse(TailscaleAddress.isTailscale("100.128.0.1"))
+        XCTAssertFalse(TailscaleAddress.isTailscale("192.168.1.10"))
+        XCTAssertTrue(TailscaleAddress.isTailscale("fd7a:115c:a1e0:ab12::1"))
+        XCTAssertTrue(TailscaleAddress.isTailscale("fd7a:115c:a1e0::5%utun4"))
+        XCTAssertFalse(TailscaleAddress.isTailscale("fd00::1"))
+        XCTAssertTrue(TailscaleAddress.isLoopback("127.0.0.1"))
+    }
+
+    func testKeyMapping() {
+        XCTAssertEqual(MacKey.fromHIDUsage(0x04), MacKey.a)
+        XCTAssertEqual(MacKey.fromHIDUsage(0x50), MacKey.leftArrow)
+        XCTAssertEqual(MacKey.fromHIDUsage(0xE3), MacKey.command)
+        XCTAssertEqual(MacKey.fromHIDUsage(0x90), MacKey.jisKana)
+        XCTAssertEqual(MacKey.fromCharacter("c")?.code, MacKey.c)
+        XCTAssertEqual(MacKey.fromCharacter("C")?.shift, true)
+        XCTAssertEqual(MacKey.fromCharacter("?")?.code, MacKey.slash)
+        XCTAssertEqual(MacKey.fromCharacter("?")?.shift, true)
+        XCTAssertNil(MacKey.fromCharacter("あ"))
+        XCTAssertTrue(MacKey.carriesFunctionFlag(MacKey.upArrow))
+        XCTAssertEqual(MacKey.modifierFlag(for: MacKey.rightCommand), .command)
+    }
+
+    func testSecureChannelRejectsTamperingAndReordering() throws {
+        let k1 = SymmetricKey(size: .bits256)
+        let k2 = SymmetricKey(size: .bits256)
+        let sender = SecureChannel(sendKey: k1, receiveKey: k2)
+        let receiver = SecureChannel(sendKey: k2, receiveKey: k1)
+
+        let a = try sender.seal(Data("first".utf8))
+        let b = try sender.seal(Data("second".utf8))
+        XCTAssertEqual(try receiver.open(a), Data("first".utf8))
+        XCTAssertEqual(try receiver.open(b), Data("second".utf8))
+
+        let c = try sender.seal(Data("third".utf8))
+        let d = try sender.seal(Data("fourth".utf8))
+        // 順番を飛ばしたフレームは開けない
+        XCTAssertThrowsError(try receiver.open(d))
+
+        var tampered = c
+        tampered[tampered.startIndex] ^= 0x01
+        XCTAssertThrowsError(try receiver.open(tampered))
+        XCTAssertEqual(try receiver.open(c), Data("third".utf8))
+    }
+
+    func testVerificationCodeFormat() throws {
+        let a = Curve25519.KeyAgreement.PrivateKey()
+        let b = Curve25519.KeyAgreement.PrivateKey()
+        let s1 = try HandshakeCrypto.sharedSecret(privateKey: a, peerPublicKey: b.publicKey.rawRepresentation)
+        let s2 = try HandshakeCrypto.sharedSecret(privateKey: b, peerPublicKey: a.publicKey.rawRepresentation)
+        let th = Data(repeating: 1, count: 32)
+        let code1 = HandshakeCrypto.verificationCode(s1, th1: th)
+        XCTAssertEqual(code1, HandshakeCrypto.verificationCode(s2, th1: th))
+        XCTAssertEqual(code1.count, 7)
+        XCTAssertEqual(HandshakeCrypto.normalizePairingCode("12 34-56"), "123456")
+    }
+}

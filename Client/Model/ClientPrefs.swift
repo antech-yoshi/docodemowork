@@ -1,0 +1,233 @@
+import Foundation
+import RemoteCore
+
+/// iPhone 側の設定。画面では同じキーの @AppStorage で読み書きする。
+enum ClientPrefs {
+    enum Key {
+        static let pointerSpeed = "pointerSpeed"
+        static let pointerAcceleration = "pointerAcceleration"
+        static let scrollSpeed = "scrollSpeed"
+        static let naturalScrolling = "naturalScrolling"
+        static let tapToClick = "tapToClick"
+        static let tapSensitivity = "tapSensitivity"
+        static let longPressDrag = "longPressDrag"
+        static let threeFingerDrag = "threeFingerDrag"
+        static let fourFingerSwipes = "fourFingerSwipes"
+        static let fourFingerDownAction = "fourFingerDownAction"
+        static let haptics = "haptics"
+        static let screenTapToClick = "screenTapToClick"
+        static let padShowsScreen = "padShowsScreen"
+        static let followPointer = "followPointer"
+        static let qualityWiFi = "qualityWiFi"
+        static let qualityCellular = "qualityCellular"
+        static let audioEnabled = "audioEnabled"
+        static let requireBiometrics = "requireBiometrics"
+        static let deviceName = "deviceName"
+        static let shortcutIDs = "shortcutIDs"
+        static let textSendMode = "textSendMode"
+    }
+
+    enum TapSensitivity: String, CaseIterable, Identifiable {
+        case low
+        case standard
+        case high
+
+        var id: String { rawValue }
+        var displayName: String {
+            switch self {
+            case .low: "低（ゆっくりでも反応しない）"
+            case .standard: "標準"
+            case .high: "高（軽く触れても反応）"
+            }
+        }
+
+        var maxDuration: TimeInterval {
+            switch self {
+            case .low: 0.18
+            case .standard: 0.25
+            case .high: 0.35
+            }
+        }
+
+        var maxMovement: Double {
+            switch self {
+            case .low: 7
+            case .standard: 10
+            case .high: 15
+            }
+        }
+    }
+
+    enum FourFingerDownAction: String, CaseIterable, Identifiable {
+        case closeMissionControl
+        case appExpose
+        case showDesktop
+        case none
+
+        var id: String { rawValue }
+        var displayName: String {
+            switch self {
+            case .closeMissionControl: "Mission Controlを閉じる"
+            case .appExpose: "アプリケーションウインドウ"
+            case .showDesktop: "デスクトップを表示"
+            case .none: "何もしない"
+            }
+        }
+
+        var systemAction: SystemAction? {
+            switch self {
+            case .closeMissionControl: .closeMissionControl
+            case .appExpose: .appExpose
+            case .showDesktop: .showDesktop
+            case .none: nil
+            }
+        }
+    }
+
+    enum TextSendMode: String, CaseIterable, Identifiable {
+        /// 確定した文字をすぐ送る
+        case immediate
+        /// 入力欄にためて「送信」で送る（音声入力・長文向け）
+        case buffered
+
+        var id: String { rawValue }
+        var displayName: String {
+            switch self {
+            case .immediate: "確定したらすぐ送る"
+            case .buffered: "まとめて送る"
+            }
+        }
+    }
+
+    static func registerDefaults() {
+        UserDefaults.standard.register(defaults: [
+            Key.pointerSpeed: 1.0,
+            Key.pointerAcceleration: true,
+            Key.scrollSpeed: 1.0,
+            Key.naturalScrolling: true,
+            Key.tapToClick: true,
+            Key.tapSensitivity: TapSensitivity.standard.rawValue,
+            Key.longPressDrag: true,
+            Key.threeFingerDrag: true,
+            Key.fourFingerSwipes: true,
+            Key.fourFingerDownAction: FourFingerDownAction.closeMissionControl.rawValue,
+            Key.haptics: true,
+            Key.screenTapToClick: true,
+            Key.padShowsScreen: true,
+            Key.followPointer: true,
+            Key.qualityWiFi: QualityPreset.standard.rawValue,
+            Key.qualityCellular: QualityPreset.saver.rawValue,
+            Key.audioEnabled: false,
+            Key.requireBiometrics: false,
+            Key.deviceName: "iPhone",
+            Key.shortcutIDs: ShortcutCatalog.defaultIDs.joined(separator: ","),
+            Key.textSendMode: TextSendMode.immediate.rawValue,
+        ])
+    }
+
+    private static var d: UserDefaults { .standard }
+
+    static var haptics: Bool { d.bool(forKey: Key.haptics) }
+    static var screenTapToClick: Bool { d.bool(forKey: Key.screenTapToClick) }
+    static var padShowsScreen: Bool { d.bool(forKey: Key.padShowsScreen) }
+    static var followPointer: Bool { d.bool(forKey: Key.followPointer) }
+    static var fourFingerSwipes: Bool { d.bool(forKey: Key.fourFingerSwipes) }
+    static var audioEnabled: Bool { d.bool(forKey: Key.audioEnabled) }
+    static var requireBiometrics: Bool { d.bool(forKey: Key.requireBiometrics) }
+    static var deviceName: String {
+        let name = d.string(forKey: Key.deviceName)?.trimmingCharacters(in: .whitespaces) ?? ""
+        return name.isEmpty ? "iPhone" : name
+    }
+    static var fourFingerDownAction: FourFingerDownAction {
+        FourFingerDownAction(rawValue: d.string(forKey: Key.fourFingerDownAction) ?? "") ?? .closeMissionControl
+    }
+    static var textSendMode: TextSendMode {
+        TextSendMode(rawValue: d.string(forKey: Key.textSendMode) ?? "") ?? .immediate
+    }
+
+    static func quality(for network: NetworkKind) -> QualityPreset {
+        let key = network == .cellular ? Key.qualityCellular : Key.qualityWiFi
+        return QualityPreset(rawValue: d.string(forKey: key) ?? "") ?? (network == .cellular ? .saver : .standard)
+    }
+
+    static func setQuality(_ preset: QualityPreset, for network: NetworkKind) {
+        d.set(preset.rawValue, forKey: network == .cellular ? Key.qualityCellular : Key.qualityWiFi)
+    }
+
+    static var shortcutIDs: [String] {
+        (d.string(forKey: Key.shortcutIDs) ?? "").split(separator: ",").map(String.init)
+    }
+
+    static var trackpadConfiguration: TrackpadConfiguration {
+        var c = TrackpadConfiguration()
+        c.pointerSpeed = d.double(forKey: Key.pointerSpeed)
+        c.acceleration = d.bool(forKey: Key.pointerAcceleration)
+        c.scrollSpeed = d.double(forKey: Key.scrollSpeed)
+        c.naturalScrolling = d.bool(forKey: Key.naturalScrolling)
+        c.tapToClick = d.bool(forKey: Key.tapToClick)
+        let sensitivity = TapSensitivity(rawValue: d.string(forKey: Key.tapSensitivity) ?? "") ?? .standard
+        c.tapMaxDuration = sensitivity.maxDuration
+        c.tapMaxMovement = sensitivity.maxMovement
+        c.longPressDrag = d.bool(forKey: Key.longPressDrag)
+        c.threeFingerDrag = d.bool(forKey: Key.threeFingerDrag)
+        return c
+    }
+}
+
+enum NetworkKind: Equatable {
+    case wifi
+    case cellular
+    case other
+    case offline
+
+    var displayName: String {
+        switch self {
+        case .wifi: "Wi-Fi"
+        case .cellular: "モバイル通信"
+        case .other: "その他の回線"
+        case .offline: "オフライン"
+        }
+    }
+}
+
+/// ショートカットバーに並べられるキー
+struct ShortcutDefinition: Identifiable, Hashable {
+    var id: String
+    var title: String
+    var combo: KeyCombo
+}
+
+enum ShortcutCatalog {
+    static let all: [ShortcutDefinition] = [
+        ShortcutDefinition(id: "copy", title: "コピー", combo: KeyCombo(keyCode: MacKey.c, modifiers: .command)),
+        ShortcutDefinition(id: "paste", title: "貼り付け", combo: KeyCombo(keyCode: MacKey.v, modifiers: .command)),
+        ShortcutDefinition(id: "cut", title: "カット", combo: KeyCombo(keyCode: MacKey.x, modifiers: .command)),
+        ShortcutDefinition(id: "undo", title: "取り消す", combo: KeyCombo(keyCode: MacKey.z, modifiers: .command)),
+        ShortcutDefinition(id: "redo", title: "やり直す", combo: KeyCombo(keyCode: MacKey.z, modifiers: [.command, .shift])),
+        ShortcutDefinition(id: "selectAll", title: "すべて選択", combo: KeyCombo(keyCode: MacKey.a, modifiers: .command)),
+        ShortcutDefinition(id: "save", title: "保存", combo: KeyCombo(keyCode: MacKey.s, modifiers: .command)),
+        ShortcutDefinition(id: "find", title: "検索", combo: KeyCombo(keyCode: MacKey.f, modifiers: .command)),
+        ShortcutDefinition(id: "spotlight", title: "Spotlight", combo: KeyCombo(keyCode: MacKey.space, modifiers: .command)),
+        ShortcutDefinition(id: "appSwitch", title: "アプリ切替", combo: KeyCombo(keyCode: MacKey.tab, modifiers: .command)),
+        ShortcutDefinition(id: "newTab", title: "新規タブ", combo: KeyCombo(keyCode: MacKey.t, modifiers: .command)),
+        ShortcutDefinition(id: "closeWindow", title: "閉じる", combo: KeyCombo(keyCode: MacKey.w, modifiers: .command)),
+        ShortcutDefinition(id: "quit", title: "終了", combo: KeyCombo(keyCode: MacKey.q, modifiers: .command)),
+        ShortcutDefinition(id: "forceQuit", title: "強制終了", combo: KeyCombo(keyCode: MacKey.escape, modifiers: [.command, .option])),
+        ShortcutDefinition(id: "screenshot", title: "スクショ", combo: KeyCombo(keyCode: MacKey.n4, modifiers: [.command, .shift])),
+        ShortcutDefinition(id: "fwdDelete", title: "⌦", combo: KeyCombo(keyCode: MacKey.forwardDelete)),
+        ShortcutDefinition(id: "home", title: "Home", combo: KeyCombo(keyCode: MacKey.home)),
+        ShortcutDefinition(id: "end", title: "End", combo: KeyCombo(keyCode: MacKey.end)),
+        ShortcutDefinition(id: "pageUp", title: "PgUp", combo: KeyCombo(keyCode: MacKey.pageUp)),
+        ShortcutDefinition(id: "pageDown", title: "PgDn", combo: KeyCombo(keyCode: MacKey.pageDown)),
+        ShortcutDefinition(id: "eisu", title: "英数", combo: KeyCombo(keyCode: MacKey.jisEisu)),
+        ShortcutDefinition(id: "kana", title: "かな", combo: KeyCombo(keyCode: MacKey.jisKana)),
+    ] + (1...12).map { n in
+        ShortcutDefinition(id: "f\(n)", title: "F\(n)", combo: KeyCombo(keyCode: MacKey.functionKeys[n - 1]))
+    }
+
+    static let defaultIDs = ["copy", "paste", "undo", "selectAll", "save", "find", "spotlight", "appSwitch"]
+
+    static func definitions(for ids: [String]) -> [ShortcutDefinition] {
+        ids.compactMap { id in all.first { $0.id == id } }
+    }
+}

@@ -1,0 +1,14 @@
+# Xcode / build
+build/
+dist/
+DerivedData/
+*.xcuserstate
+xcuserdata/
+.build/
+.swiftpm/
+
+# XcodeGen で生成する（`xcodegen generate` で作り直せる）
+DocodemoWork.xcodeproj/
+
+# macOS
+.DS_Store

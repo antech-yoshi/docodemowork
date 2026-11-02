@@ -1,0 +1,105 @@
+import AppKit
+import SwiftUI
+
+@main
+struct DocodemoWorkHostApp: App {
+    @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
+    @StateObject private var controller = HostController.shared
+
+    var body: some Scene {
+        MenuBarExtra {
+            MenuContentView()
+                .environmentObject(controller)
+                .environmentObject(controller.pairing)
+        } label: {
+            Image(systemName: controller.menuBarSymbol)
+        }
+        .menuBarExtraStyle(.window)
+    }
+}
+
+final class AppDelegate: NSObject, NSApplicationDelegate {
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        MainActor.assumeIsolated {
+            HostController.shared.start()
+            if HostSettings.keepPairingOpen { HostController.shared.pairing.open() }
+            if !UserDefaults.standard.bool(forKey: HostSettings.Key.onboardingDone) {
+                WindowPresenter.shared.showOnboarding()
+            }
+        }
+    }
+
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        MainActor.assumeIsolated { HostController.shared.shutdown() }
+        // iPhone に切断を伝える時間を少しだけ取る
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
+            NSApp.reply(toApplicationShouldTerminate: true)
+        }
+        return .terminateLater
+    }
+}
+
+/// メニューバー常駐アプリなので、ウインドウは AppKit で管理して確実に前面へ出す
+@MainActor
+final class WindowPresenter {
+    static let shared = WindowPresenter()
+
+    private var windows: [String: NSWindow] = [:]
+    private var closeObservers: [String: NSObjectProtocol] = [:]
+
+    func showPairing() {
+        let controller = HostController.shared
+        show(id: "pairing", title: "iPhoneを追加", resizable: false, onClose: { controller.pairing.close() }) {
+            PairingView()
+                .environmentObject(controller)
+                .environmentObject(controller.pairing)
+        }
+    }
+
+    func showSettings() {
+        let controller = HostController.shared
+        show(id: "settings", title: "DocodemoWork Host の設定", resizable: true) {
+            HostSettingsView()
+                .environmentObject(controller)
+        }
+    }
+
+    func showOnboarding() {
+        let controller = HostController.shared
+        show(id: "onboarding", title: "DocodemoWork Host へようこそ", resizable: false) {
+            OnboardingView()
+                .environmentObject(controller)
+        }
+    }
+
+    func close(_ id: String) {
+        windows[id]?.close()
+    }
+
+    private func show<Content: View>(id: String, title: String, resizable: Bool, onClose: (() -> Void)? = nil, @ViewBuilder content: () -> Content) {
+        if let window = windows[id] {
+            window.makeKeyAndOrderFront(nil)
+            NSApp.activate()
+            return
+        }
+        let hosting = NSHostingController(rootView: content())
+        hosting.sizingOptions = [.preferredContentSize]
+        let window = NSWindow(contentViewController: hosting)
+        window.title = title
+        window.styleMask = resizable ? [.titled, .closable, .miniaturizable, .resizable] : [.titled, .closable, .miniaturizable]
+        window.isReleasedWhenClosed = false
+        window.center()
+        windows[id] = window
+        closeObservers[id] = NotificationCenter.default.addObserver(forName: NSWindow.willCloseNotification, object: window, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated {
+                onClose?()
+                self?.windows.removeValue(forKey: id)
+                if let observer = self?.closeObservers.removeValue(forKey: id) {
+                    NotificationCenter.default.removeObserver(observer)
+                }
+            }
+        }
+        window.makeKeyAndOrderFront(nil)
+        NSApp.activate()
+    }
+}
