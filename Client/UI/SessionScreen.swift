@@ -1,7 +1,8 @@
 import RemoteCore
 import SwiftUI
 
-/// 接続中の全画面。縦向きは下に操作バー、横向きは右に操作バーを置き、Mac の映像をできるだけ大きく表示する。
+/// 接続中の全画面。縦向きは下に操作バー、横向きは左に操作バーを置き、Mac の映像をできるだけ大きく表示する。
+/// 横向きでは Dynamic Island がある側に映像も操作バーも置かず、反対側の余白は映像に使う。
 struct SessionScreen: View {
     @ObservedObject var session: RemoteSession
     let onClose: () -> Void
@@ -15,11 +16,17 @@ struct SessionScreen: View {
     @State private var showStats = false
     @State private var fullscreen = false
     @State private var keyboardVisible = false
+    /// 横向きのとき Dynamic Island（本体上部）が左右どちらにあるか
+    @State private var islandSide: IslandSide = .unknown
+    /// 画面左端の安全領域の幅（横向きでは Dynamic Island の分。左右同じ値になる）
+    @State private var safeLeading: CGFloat = 0
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.verticalSizeClass) private var verticalSizeClass
 
     /// iPhone を横に持っているとき（高さ方向が狭い）
     private var isLandscape: Bool { verticalSizeClass == .compact }
+
+    private var toolbarVisible: Bool { !fullscreen && !keyboardVisible }
 
     var body: some View {
         // 縦横で並べ方だけを切り替える（AnyLayout なら映像のビューは作り直されない）
@@ -27,6 +34,13 @@ struct SessionScreen: View {
         ZStack {
             Color.black.ignoresSafeArea()
             layout {
+                // 映像の列は常に2番目に置く（向きで並びを変えても作り直されないように）
+                if isLandscape, toolbarVisible {
+                    SideToolbar(session: session, mode: $mode, inputActive: $inputActive, showMenu: $showMenu, showStats: $showStats)
+                        // Dynamic Island が右にあるときは、左端の空いた安全領域までバーを寄せる
+                        .padding(.leading, islandSide == .right ? 8 - safeLeading : 0)
+                        .transition(.move(edge: .leading).combined(with: .opacity))
+                }
                 VStack(spacing: 0) {
                     contentArea
                     if inputActive {
@@ -34,16 +48,12 @@ struct SessionScreen: View {
                             .transition(.move(edge: .bottom).combined(with: .opacity))
                     }
                 }
-                if !fullscreen, !keyboardVisible {
-                    if isLandscape {
-                        SideToolbar(session: session, mode: $mode, inputActive: $inputActive, showMenu: $showMenu, showStats: $showStats)
-                            .transition(.move(edge: .trailing).combined(with: .opacity))
-                    } else {
-                        SessionToolbar(mode: $mode, inputActive: $inputActive, showMenu: $showMenu)
-                    }
+                if !isLandscape, toolbarVisible {
+                    SessionToolbar(mode: $mode, inputActive: $inputActive, showMenu: $showMenu)
                 }
             }
         }
+        .onGeometryChange(for: CGFloat.self) { $0.safeAreaInsets.leading } action: { safeLeading = $0 }
         .persistentSystemOverlays(.hidden)
         .defersSystemGestures(on: .all)
         .statusBarHidden(true)
@@ -95,8 +105,10 @@ struct SessionScreen: View {
     /// 映像（トラックパッド）と、その上に重ねる状態表示
     private var contentArea: some View {
         ZStack(alignment: .top) {
-            SessionCanvas(session: session, inputState: inputState, router: router, mode: mode)
-                .ignoresSafeArea(edges: canvasIgnoredEdges)
+            SessionCanvas(session: session, inputState: inputState, router: router, mode: mode) { orientation in
+                islandSide = IslandSide(orientation)
+            }
+            .ignoresSafeArea(edges: canvasIgnoredEdges)
             if !fullscreen {
                 StatusOverlay(session: session, mode: mode, showsPill: !isLandscape, showStats: $showStats, onUnlock: { showUnlock = true })
                     .padding(.top, 4)
@@ -120,10 +132,37 @@ struct SessionScreen: View {
         }
     }
 
-    /// 映像を画面の端まで広げる方向。横向きは上下と左端まで使い、右側だけ操作バーに空ける。
+    /// 映像を画面の端まで広げる方向。
+    /// 横向きは上下いっぱいに使い、左右は Dynamic Island のない側だけ端まで広げる。
     private var canvasIgnoredEdges: Edge.Set {
-        if fullscreen { return .all }
-        return isLandscape ? [.top, .bottom, .leading] : .horizontal
+        guard isLandscape else { return fullscreen ? .all : .horizontal }
+        var edges: Edge.Set = [.top, .bottom]
+        switch islandSide {
+        case .left:
+            edges.insert(.trailing)
+        case .right:
+            // 左側は操作バーが無いときだけ端まで使う
+            if !toolbarVisible { edges.insert(.leading) }
+        case .unknown:
+            break
+        }
+        return edges
+    }
+}
+
+/// 横向きのとき Dynamic Island（本体上部）がある側
+enum IslandSide {
+    case left
+    case right
+    case unknown
+
+    init(_ orientation: UIInterfaceOrientation) {
+        switch orientation {
+        // ホームボタン側（本体下部）が右 → 本体上部の Dynamic Island は左
+        case .landscapeRight: self = .left
+        case .landscapeLeft: self = .right
+        default: self = .unknown
+        }
     }
 }
 
@@ -148,7 +187,7 @@ struct SessionToolbar: View {
     }
 }
 
-/// 横向きのときの右側の操作バー（アイコンだけ）。接続状態もここにまとめて、映像の上には重ねない。
+/// 横向きのときの左側の操作バー（アイコンだけ）。接続状態もここにまとめて、映像の上には重ねない。
 struct SideToolbar: View {
     @ObservedObject var session: RemoteSession
     @Binding var mode: SessionMode

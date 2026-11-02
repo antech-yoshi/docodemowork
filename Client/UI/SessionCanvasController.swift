@@ -127,6 +127,9 @@ final class SessionCanvasController: UIViewController, UIScrollViewDelegate, UIG
     private var pinchStartZoom: CGFloat = 1
     private var pinchAnchor: CGPoint?
 
+    /// 画面の向き（Dynamic Island がどちら側か）が変わったとき
+    var onInterfaceOrientationChange: ((UIInterfaceOrientation) -> Void)?
+
     var mode: SessionMode = .screen {
         didSet {
             guard mode != oldValue else { return }
@@ -198,6 +201,22 @@ final class SessionCanvasController: UIViewController, UIScrollViewDelegate, UIG
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
         claimKeyboardFocus()
+        reportInterfaceOrientation()
+    }
+
+    /// 横向き同士の 180 度回転では画面の大きさが変わらないので、回転そのものを見て向きを知らせる
+    override func viewWillTransition(to size: CGSize, with coordinator: any UIViewControllerTransitionCoordinator) {
+        super.viewWillTransition(to: size, with: coordinator)
+        coordinator.animate(alongsideTransition: { [weak self] _ in
+            self?.reportInterfaceOrientation()
+        }, completion: { [weak self] _ in
+            self?.reportInterfaceOrientation()
+        })
+    }
+
+    private func reportInterfaceOrientation() {
+        guard let scene = view.window?.windowScene else { return }
+        onInterfaceOrientationChange?(scene.effectiveGeometry.interfaceOrientation)
     }
 
     override func viewDidLayoutSubviews() {
@@ -430,6 +449,7 @@ struct SessionCanvas: UIViewControllerRepresentable {
     let inputState: InputState
     let router: InputRouter
     var mode: SessionMode
+    var onInterfaceOrientationChange: (UIInterfaceOrientation) -> Void
 
     func makeUIViewController(context: Context) -> SessionCanvasController {
         let controller = SessionCanvasController(session: session, inputState: inputState)
@@ -439,5 +459,6 @@ struct SessionCanvas: UIViewControllerRepresentable {
 
     func updateUIViewController(_ controller: SessionCanvasController, context: Context) {
         controller.mode = mode
+        controller.onInterfaceOrientationChange = onInterfaceOrientationChange
     }
 }
