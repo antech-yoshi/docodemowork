@@ -13,7 +13,7 @@ struct HostSettingsView: View {
             DiagnosticsTab()
                 .tabItem { Label("状態", systemImage: "stethoscope") }
         }
-        .frame(width: 560, height: 470)
+        .frame(minWidth: 560, maxWidth: .infinity, minHeight: 470, maxHeight: .infinity)
     }
 }
 

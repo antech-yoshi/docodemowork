@@ -23,6 +23,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         MainActor.assumeIsolated {
             HostController.shared.start()
             if HostSettings.keepPairingOpen { HostController.shared.pairing.open() }
+            #if DEBUG
+            // 動作確認用：起動引数 -openWindow pairing|onboarding|settings
+            switch UserDefaults.standard.string(forKey: "openWindow") {
+            case "pairing": WindowPresenter.shared.showPairing()
+            case "onboarding": WindowPresenter.shared.showOnboarding()
+            case "settings": WindowPresenter.shared.showSettings()
+            default: break
+            }
+            #endif
             if !UserDefaults.standard.bool(forKey: HostSettings.Key.onboardingDone) {
                 WindowPresenter.shared.showOnboarding()
             }
@@ -49,7 +58,7 @@ final class WindowPresenter {
 
     func showPairing() {
         let controller = HostController.shared
-        show(id: "pairing", title: "iPhoneを追加", resizable: false, onClose: { controller.pairing.close() }) {
+        show(id: "pairing", title: "iPhoneを追加", size: CGSize(width: 500, height: 620), onClose: { controller.pairing.close() }) {
             PairingView()
                 .environmentObject(controller)
                 .environmentObject(controller.pairing)
@@ -58,7 +67,7 @@ final class WindowPresenter {
 
     func showSettings() {
         let controller = HostController.shared
-        show(id: "settings", title: "DocodemoWork Host の設定", resizable: true) {
+        show(id: "settings", title: "DocodemoWork Host の設定", size: CGSize(width: 600, height: 520), resizable: true, scrollable: false) {
             HostSettingsView()
                 .environmentObject(controller)
         }
@@ -66,7 +75,7 @@ final class WindowPresenter {
 
     func showOnboarding() {
         let controller = HostController.shared
-        show(id: "onboarding", title: "DocodemoWork Host へようこそ", resizable: false) {
+        show(id: "onboarding", title: "DocodemoWork Host へようこそ", size: CGSize(width: 560, height: 560), alignment: .top) {
             OnboardingView()
                 .environmentObject(controller)
         }
@@ -76,17 +85,31 @@ final class WindowPresenter {
         windows[id]?.close()
     }
 
-    private func show<Content: View>(id: String, title: String, resizable: Bool, onClose: (() -> Void)? = nil, @ViewBuilder content: () -> Content) {
+    private func show<Content: View>(
+        id: String,
+        title: String,
+        size: CGSize,
+        resizable: Bool = false,
+        scrollable: Bool = true,
+        alignment: Alignment = .center,
+        onClose: (() -> Void)? = nil,
+        @ViewBuilder content: () -> Content
+    ) {
         if let window = windows[id] {
             window.makeKeyAndOrderFront(nil)
             NSApp.activate()
             return
         }
-        let hosting = NSHostingController(rootView: content())
-        hosting.sizingOptions = [.preferredContentSize]
-        let window = NSWindow(contentViewController: hosting)
+        // 中身に合わせてウインドウを自動で伸縮させると、表示の更新（ペアリングの残り時間など）のたびに
+        // ウインドウ枠とレイアウトが互いに更新し合い、macOS に強制終了されることがあった。
+        // ウインドウは固定の大きさにして、中身はその中に収める。
+        let hosting = NSHostingView(rootView: WindowContent(scrollable: scrollable, alignment: alignment, content: content()))
+        hosting.sizingOptions = []
+        let style: NSWindow.StyleMask = resizable ? [.titled, .closable, .miniaturizable, .resizable] : [.titled, .closable, .miniaturizable]
+        let window = NSWindow(contentRect: NSRect(origin: .zero, size: size), styleMask: style, backing: .buffered, defer: false)
+        window.contentView = hosting
+        window.contentMinSize = size
         window.title = title
-        window.styleMask = resizable ? [.titled, .closable, .miniaturizable, .resizable] : [.titled, .closable, .miniaturizable]
         window.isReleasedWhenClosed = false
         window.center()
         windows[id] = window
@@ -101,5 +124,24 @@ final class WindowPresenter {
         }
         window.makeKeyAndOrderFront(nil)
         NSApp.activate()
+    }
+}
+
+/// 固定サイズのウインドウの中身。収まらない場合はスクロールできるようにする。
+private struct WindowContent<Content: View>: View {
+    let scrollable: Bool
+    let alignment: Alignment
+    let content: Content
+
+    var body: some View {
+        if scrollable {
+            GeometryReader { proxy in
+                ScrollView {
+                    content.frame(maxWidth: .infinity, minHeight: proxy.size.height, alignment: alignment)
+                }
+            }
+        } else {
+            content.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: alignment)
+        }
     }
 }
