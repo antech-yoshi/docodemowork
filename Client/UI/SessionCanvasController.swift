@@ -49,7 +49,7 @@ final class TrackpadView: UIView {
         ])
         isAccessibilityElement = true
         accessibilityLabel = "トラックパッド"
-        accessibilityHint = "1本指でポインター移動、タップでクリック、2本指でスクロール"
+        accessibilityHint = "1本指でポインター移動、タップでクリック、2本指でスクロール、ピンチで表示の拡大縮小"
         updateAppearance()
     }
 
@@ -123,6 +123,9 @@ final class SessionCanvasController: UIViewController, UIScrollViewDelegate, UIG
     private var buttonModifiers: KeyModifiers = []
     private var cancellables = Set<AnyCancellable>()
     private var lastLaidOutSize: CGSize = .zero
+    /// パッドモードのピンチ：始めたときの倍率と、指の下にあった映像上の点
+    private var pinchStartZoom: CGFloat = 1
+    private var pinchAnchor: CGPoint?
 
     var mode: SessionMode = .screen {
         didSet {
@@ -274,6 +277,8 @@ final class SessionCanvasController: UIViewController, UIScrollViewDelegate, UIG
             session.send(.scrollFling(vx: vx, vy: vy))
         case let .swipe(_, direction):
             handleSwipe(direction)
+        case let .pinch(scale, centerX, centerY, phase):
+            applyPinch(scale: CGFloat(scale), center: CGPoint(x: centerX, y: centerY), phase: phase)
         case let .haptic(kind):
             if kind == .dragStart { Haptics.strong() } else { Haptics.click() }
         }
@@ -352,6 +357,41 @@ final class SessionCanvasController: UIViewController, UIScrollViewDelegate, UIG
         scrollView.contentInset = UIEdgeInsets(top: insetY, left: insetX, bottom: insetY, right: insetX)
     }
 
+    /// パッドモードの2本指ピンチで iPhone 側の表示を拡大・縮小する（Mac には何も送らない）。
+    /// 指の下にあった映像上の点が、指の中点に付いてくるように表示範囲も動かす。
+    private func applyPinch(scale: CGFloat, center: CGPoint, phase: PinchPhase) {
+        switch phase {
+        case .began:
+            pinchStartZoom = scrollView.zoomScale
+            pinchAnchor = trackpadView.convert(center, to: videoView)
+            Haptics.select()
+        case .changed:
+            guard let anchor = pinchAnchor else { return }
+            let zoom = min(max(pinchStartZoom * scale, scrollView.minimumZoomScale), scrollView.maximumZoomScale)
+            if abs(zoom - scrollView.zoomScale) > 0.0001 {
+                scrollView.zoomScale = zoom
+            }
+            let current = videoView.convert(anchor, to: trackpadView)
+            var offset = scrollView.contentOffset
+            offset.x -= center.x - current.x
+            offset.y -= center.y - current.y
+            scrollView.setContentOffset(clampedOffset(offset), animated: false)
+        case .ended:
+            pinchAnchor = nil
+        }
+    }
+
+    private func clampedOffset(_ offset: CGPoint) -> CGPoint {
+        let inset = scrollView.contentInset
+        let visible = scrollView.bounds.size
+        let content = scrollView.contentSize
+        let minX = -inset.left
+        let minY = -inset.top
+        let maxX = max(minX, content.width - visible.width + inset.right)
+        let maxY = max(minY, content.height - visible.height + inset.bottom)
+        return CGPoint(x: min(max(offset.x, minX), maxX), y: min(max(offset.y, minY), maxY))
+    }
+
     /// 拡大中のトラックパッド操作では、Mac のポインターが画面外に出ないよう表示範囲を追従させる
     private func follow(_ normalized: CGPoint) {
         guard mode == .pad, ClientPrefs.followPointer, scrollView.zoomScale > 1.01 else { return }
@@ -364,9 +404,7 @@ final class SessionCanvasController: UIViewController, UIScrollViewDelegate, UIG
         if point.x > visible.maxX - margin { offset.x += point.x - (visible.maxX - margin) }
         if point.y < visible.minY + margin { offset.y -= visible.minY + margin - point.y }
         if point.y > visible.maxY - margin { offset.y += point.y - (visible.maxY - margin) }
-        let inset = scrollView.contentInset
-        offset.x = min(max(offset.x, -inset.left), max(-inset.left, scrollView.contentSize.width - visible.width + inset.right))
-        offset.y = min(max(offset.y, -inset.top), max(-inset.top, scrollView.contentSize.height - visible.height + inset.bottom))
+        offset = clampedOffset(offset)
         if offset != scrollView.contentOffset {
             scrollView.setContentOffset(offset, animated: false)
         }

@@ -25,6 +25,12 @@ public enum HapticKind: Sendable {
     case swipe
 }
 
+public enum PinchPhase: Sendable {
+    case began
+    case changed
+    case ended
+}
+
 public enum TrackpadAction: Equatable, Sendable {
     /// Mac のポイント単位の相対移動（速度・加速度を適用済み）
     case move(dx: Double, dy: Double)
@@ -36,6 +42,8 @@ public enum TrackpadAction: Equatable, Sendable {
     /// 指を離したときのスクロール速度（Mac 側で慣性スクロールにする）
     case fling(vx: Double, vy: Double)
     case swipe(fingers: Int, direction: SwipeDirection)
+    /// 2本指のピンチ。scale は始めたときの指の間隔に対する比率、center は指の中点（iPhone 側の表示の拡大縮小に使う）
+    case pinch(scale: Double, centerX: Double, centerY: Double, phase: PinchPhase)
     case haptic(HapticKind)
 }
 
@@ -54,6 +62,10 @@ public struct TrackpadConfiguration: Equatable, Sendable {
     public var longPressDuration: TimeInterval = 0.5
     public var threeFingerDrag: Bool = true
     public var swipeThreshold: Double = 50
+    /// 2本指で指の間隔を変えたらピンチ（表示の拡大縮小）として扱う
+    public var pinchToZoom: Bool = true
+    /// ピンチと判断する指の間隔の変化（pt）
+    public var pinchThreshold: Double = 16
     /// iPhone のポイント → Mac のポイントの基本倍率
     public var basePointerGain: Double = 1.6
     public var baseScrollGain: Double = 1.4
@@ -65,7 +77,7 @@ public struct TrackpadConfiguration: Equatable, Sendable {
 /// iPhone のタッチ列を Mac のトラックパッド操作に変換する。UIKit に依存しない純粋なロジック。
 ///
 /// - 1本指: 移動＝ポインター移動 / タップ＝左クリック / 長押し＝ボタン押下（動かすとドラッグ）
-/// - 2本指: 移動＝スクロール / タップ＝右クリック
+/// - 2本指: 移動＝スクロール / 間隔を広げる・狭める＝ピンチ / タップ＝右クリック
 /// - 3本指: 移動＝ドラッグ / タップ＝中クリック
 /// - 4本指: 上下左右スワイプ
 ///
@@ -82,6 +94,7 @@ public final class TrackpadGestureEngine {
         case scrolling
         case threeFingerDrag
         case swipe(fired: Bool)
+        case pinching
         /// 指が減ったあとの残り。全部離すまで無視する（スクロール終わりのぶれ防止）
         case residual
     }
@@ -97,6 +110,12 @@ public final class TrackpadGestureEngine {
     private var lastMoveTime: TimeInterval?
     private var velocityX: Double = 0
     private var velocityY: Double = 0
+    /// 2本指がそろったときの指の間隔（ピンチ判定の基準）
+    private var startSpread: Double?
+    /// 判定待ちの間の、指の間隔の変化の最大値（タップかどうかの判定にも使う）
+    private var maxSpreadChange: Double = 0
+    private var pinchBaseSpread: Double = 1
+    private var lastPinch: (scale: Double, x: Double, y: Double) = (1, 0, 0)
 
     public init(configuration: TrackpadConfiguration = TrackpadConfiguration()) {
         self.configuration = configuration
@@ -119,8 +138,16 @@ public final class TrackpadGestureEngine {
         case .scrolling:
             endScroll(at: time, allowFling: false)
             startPending(at: time, tapEligible: false)
+        case .pinching:
+            endPinch()
+            startPending(at: time, tapEligible: false)
         case .holdDrag, .threeFingerDrag, .swipe:
             break
+        }
+        if phase == .pending {
+            // 指がそろった時点の間隔を基準にする（本数が変わったら取り直す）
+            startSpread = currentSpread()
+            maxSpreadChange = 0
         }
     }
 
@@ -128,17 +155,20 @@ public final class TrackpadGestureEngine {
         guard !touches.isEmpty else { return }
         var sumX = 0.0
         var sumY = 0.0
+        var changed = false
         for p in points {
             guard let old = touches[p.id] else { continue }
+            if p.x != old.x || p.y != old.y { changed = true }
             sumX += p.x - old.x
             sumY += p.y - old.y
             touches[p.id] = (p.x, p.y)
         }
-        // 重心の移動量（止まっている指は 0 として平均）
+        guard changed else { return }
+        // 重心の移動量（止まっている指は 0 として平均）。左右対称のピンチでは 0 になる。
         let dx = sumX / Double(touches.count)
         let dy = sumY / Double(touches.count)
-        guard dx != 0 || dy != 0 else { return }
-        updateVelocity(dx: dx, dy: dy, at: time)
+        let moved = dx != 0 || dy != 0
+        if moved { updateVelocity(dx: dx, dy: dy, at: time) }
 
         switch phase {
         case .idle, .residual:
@@ -147,13 +177,21 @@ public final class TrackpadGestureEngine {
             travel += hypot(dx, dy)
             pendingDX += dx
             pendingDY += dy
-            if travel > configuration.tapMaxMovement {
-                classify(at: time)
+            let spreadChange = currentSpreadChange()
+            maxSpreadChange = max(maxSpreadChange, abs(spreadChange))
+            // 指の間隔の変化が重心の移動より十分大きければピンチ、そうでなければ従来どおり
+            let pinchLike = configuration.pinchToZoom && touches.count == 2 && abs(spreadChange) > travel * 1.5
+            if pinchLike, abs(spreadChange) > configuration.pinchThreshold {
+                beginPinch()
+            } else if travel > configuration.tapMaxMovement {
+                if pinchLike { beginPinch() } else { classify(at: time) }
             }
+        case .pinching:
+            emitPinch(.changed)
         case .pointing, .holdDrag, .threeFingerDrag:
             emitMove(dx: dx, dy: dy)
         case .scrolling:
-            emitScroll(dx: dx, dy: dy, phase: .changed)
+            if moved { emitScroll(dx: dx, dy: dy, phase: .changed) }
         case let .swipe(fired):
             guard !fired else { break }
             pendingDX += dx
@@ -191,6 +229,8 @@ public final class TrackpadGestureEngine {
             onAction?(.buttonUp(.left))
         case .scrolling:
             emitScroll(dx: 0, dy: 0, phase: .ended)
+        case .pinching:
+            endPinch()
         default:
             break
         }
@@ -262,9 +302,18 @@ public final class TrackpadGestureEngine {
             finish(at: time)
             return
         }
-        if phase == .scrolling {
+        switch phase {
+        case .scrolling:
             endScroll(at: time, allowFling: true)
             phase = .residual
+        case .pinching:
+            endPinch()
+            phase = .residual
+        case .pending:
+            // 本数が変わったので間隔の基準を取り直す
+            startSpread = currentSpread()
+        default:
+            break
         }
     }
 
@@ -272,7 +321,8 @@ public final class TrackpadGestureEngine {
         switch phase {
         case .pending:
             let quick = time - gestureStart <= configuration.tapMaxDuration
-            if tapEligible, configuration.tapToClick, quick, travel <= configuration.tapMaxMovement {
+            let still = travel <= configuration.tapMaxMovement && maxSpreadChange <= configuration.tapMaxMovement
+            if tapEligible, configuration.tapToClick, quick, still {
                 let button: MouseButton? = switch maxFingers {
                 case 1: .left
                 case 2: .right
@@ -288,6 +338,8 @@ public final class TrackpadGestureEngine {
             onAction?(.buttonUp(.left))
         case .scrolling:
             endScroll(at: time, allowFling: true)
+        case .pinching:
+            endPinch()
         default:
             break
         }
@@ -295,6 +347,42 @@ public final class TrackpadGestureEngine {
         lastMoveTime = nil
         velocityX = 0
         velocityY = 0
+    }
+
+    private func currentSpread() -> Double? {
+        guard touches.count == 2 else { return nil }
+        let points = Array(touches.values)
+        return hypot(points[0].x - points[1].x, points[0].y - points[1].y)
+    }
+
+    private func currentSpreadChange() -> Double {
+        guard let start = startSpread, let spread = currentSpread() else { return 0 }
+        return spread - start
+    }
+
+    private func centroid() -> (x: Double, y: Double) {
+        let count = Double(max(touches.count, 1))
+        let sum = touches.values.reduce((x: 0.0, y: 0.0)) { ($0.x + $1.x, $0.y + $1.y) }
+        return (sum.x / count, sum.y / count)
+    }
+
+    private func beginPinch() {
+        guard let start = startSpread, start > 1 else { return }
+        phase = .pinching
+        pinchBaseSpread = start
+        emitPinch(.began)
+    }
+
+    private func emitPinch(_ pinchPhase: PinchPhase) {
+        guard let spread = currentSpread() else { return }
+        let center = centroid()
+        lastPinch = (spread / pinchBaseSpread, center.x, center.y)
+        onAction?(.pinch(scale: lastPinch.scale, centerX: center.x, centerY: center.y, phase: pinchPhase))
+    }
+
+    /// 指が離れたあとは間隔を測れないので、最後の値で終わりを知らせる
+    private func endPinch() {
+        onAction?(.pinch(scale: lastPinch.scale, centerX: lastPinch.x, centerY: lastPinch.y, phase: .ended))
     }
 
     private func endScroll(at time: TimeInterval, allowFling: Bool) {

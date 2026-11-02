@@ -12,6 +12,7 @@ enum ClientPrefs {
         static let tapSensitivity = "tapSensitivity"
         static let longPressDrag = "longPressDrag"
         static let threeFingerDrag = "threeFingerDrag"
+        static let padPinchZoom = "padPinchZoom"
         static let fourFingerSwipes = "fourFingerSwipes"
         static let fourFingerDownAction = "fourFingerDownAction"
         static let haptics = "haptics"
@@ -109,6 +110,7 @@ enum ClientPrefs {
             Key.tapSensitivity: TapSensitivity.standard.rawValue,
             Key.longPressDrag: true,
             Key.threeFingerDrag: true,
+            Key.padPinchZoom: true,
             Key.fourFingerSwipes: true,
             Key.fourFingerDownAction: FourFingerDownAction.closeMissionControl.rawValue,
             Key.haptics: true,
@@ -170,6 +172,7 @@ enum ClientPrefs {
         c.tapMaxMovement = sensitivity.maxMovement
         c.longPressDrag = d.bool(forKey: Key.longPressDrag)
         c.threeFingerDrag = d.bool(forKey: Key.threeFingerDrag)
+        c.pinchToZoom = d.bool(forKey: Key.padPinchZoom)
         return c
     }
 }

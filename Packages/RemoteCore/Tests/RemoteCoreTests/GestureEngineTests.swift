@@ -166,6 +166,76 @@ final class GestureEngineTests: XCTestCase {
         XCTAssertEqual(engine.activeTouchCount, 0)
     }
 
+    /// 2本の指をそれぞれ別の場所へ動かす
+    private func movePair(from a: (Double, Double), _ b: (Double, Double), to a2: (Double, Double), _ b2: (Double, Double), steps: Int, startTime: TimeInterval) -> TimeInterval {
+        var t = startTime
+        for step in 1...steps {
+            t += 1.0 / 120
+            let f = Double(step) / Double(steps)
+            engine.touchesMoved([
+                p(1, a.0 + (a2.0 - a.0) * f, a.1 + (a2.1 - a.1) * f),
+                p(2, b.0 + (b2.0 - b.0) * f, b.1 + (b2.1 - b.1) * f),
+            ], at: t)
+        }
+        return t
+    }
+
+    private var pinches: [(scale: Double, phase: PinchPhase)] {
+        actions.compactMap { if case let .pinch(scale, _, _, phase) = $0 { return (scale, phase) } else { return nil } }
+    }
+
+    func testSymmetricPinchZoomsInsteadOfScrolling() {
+        // 重心が動かない左右対称のピンチアウト（間隔 100 → 200）
+        engine.touchesBegan([p(1, 150, 400), p(2, 250, 400)], at: 0)
+        let t = movePair(from: (150, 400), (250, 400), to: (100, 400), (300, 400), steps: 10, startTime: 0)
+        engine.touchesEnded([1, 2], at: t + 0.01)
+
+        XCTAssertEqual(pinches.first?.phase, .began)
+        XCTAssertEqual(pinches.last?.phase, .ended)
+        XCTAssertEqual(pinches.last?.scale ?? 0, 2.0, accuracy: 0.01)
+        XCTAssertFalse(actions.contains { if case .scroll = $0 { return true } else { return false } })
+        XCTAssertFalse(actions.contains { if case .click = $0 { return true } else { return false } })
+    }
+
+    func testPinchInWithOneFingerAnchored() {
+        // 親指を固定して人差し指だけ近づける（間隔 200 → 80）
+        engine.touchesBegan([p(1, 100, 400), p(2, 300, 400)], at: 0)
+        let t = movePair(from: (100, 400), (300, 400), to: (100, 400), (180, 400), steps: 10, startTime: 0)
+        engine.touchesEnded([2], at: t + 0.01)
+        engine.touchesEnded([1], at: t + 0.02)
+
+        XCTAssertEqual(pinches.first?.phase, .began)
+        XCTAssertEqual(pinches.last?.phase, .ended)
+        XCTAssertEqual(pinches.last?.scale ?? 0, 0.4, accuracy: 0.01)
+        XCTAssertEqual(pinches.filter { $0.phase == .ended }.count, 1)
+        XCTAssertFalse(actions.contains { if case .scroll = $0 { return true } else { return false } })
+    }
+
+    func testQuickSmallPinchIsNotRightClick() {
+        // 素早く少しだけ指を広げた（ピンチの判定には満たない）→ 右クリックにしない
+        engine.touchesBegan([p(1, 150, 400), p(2, 250, 400)], at: 0)
+        let t = movePair(from: (150, 400), (250, 400), to: (144, 400), (256, 400), steps: 3, startTime: 0)
+        engine.touchesEnded([1, 2], at: t + 0.01)
+        XCTAssertEqual(actions, [])
+    }
+
+    func testPinchDisabledScrollsInstead() {
+        engine.configuration.pinchToZoom = false
+        engine.touchesBegan([p(1, 150, 400), p(2, 250, 400)], at: 0)
+        let t = movePair(from: (150, 400), (250, 400), to: (100, 380), (300, 380), steps: 10, startTime: 0)
+        engine.touchesEnded([1, 2], at: t + 0.01)
+        XCTAssertTrue(pinches.isEmpty)
+        XCTAssertTrue(actions.contains { if case .scroll = $0 { return true } else { return false } })
+    }
+
+    func testResetEndsPinch() {
+        engine.touchesBegan([p(1, 150, 400), p(2, 250, 400)], at: 0)
+        _ = movePair(from: (150, 400), (250, 400), to: (100, 400), (300, 400), steps: 5, startTime: 0)
+        engine.reset()
+        XCTAssertEqual(pinches.last?.phase, .ended)
+        XCTAssertEqual(engine.activeTouchCount, 0)
+    }
+
     func testAccelerationIncreasesWithSpeed() {
         XCTAssertEqual(engine.accelerationFactor(50), 1, accuracy: 0.0001)
         XCTAssertGreaterThan(engine.accelerationFactor(800), 1.5)

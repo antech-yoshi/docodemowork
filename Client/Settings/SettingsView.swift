@@ -15,6 +15,7 @@ struct SettingsView: View {
     @AppStorage(ClientPrefs.Key.tapSensitivity) private var tapSensitivity = ClientPrefs.TapSensitivity.standard.rawValue
     @AppStorage(ClientPrefs.Key.longPressDrag) private var longPressDrag = true
     @AppStorage(ClientPrefs.Key.threeFingerDrag) private var threeFingerDrag = true
+    @AppStorage(ClientPrefs.Key.padPinchZoom) private var padPinchZoom = true
     @AppStorage(ClientPrefs.Key.fourFingerSwipes) private var fourFingerSwipes = true
     @AppStorage(ClientPrefs.Key.fourFingerDownAction) private var fourFingerDownAction = ClientPrefs.FourFingerDownAction.closeMissionControl.rawValue
     @AppStorage(ClientPrefs.Key.haptics) private var haptics = true
@@ -47,12 +48,13 @@ struct SettingsView: View {
             } header: {
                 Text("トラックパッド")
             } footer: {
-                Text("1本指で移動・タップで左クリック、2本指でスクロール・タップで右クリック、3本指でドラッグ、4本指で操作スペースの切り替えとMission Control。")
+                Text("1本指で移動・タップで左クリック、2本指でスクロール・タップで右クリック・ピンチで表示の拡大縮小、3本指でドラッグ、4本指で操作スペースの切り替えとMission Control。")
             }
 
             Section("ジェスチャー") {
                 Toggle("1本指の長押しでボタンを押したままにする", isOn: $longPressDrag)
                 Toggle("3本指でドラッグ", isOn: $threeFingerDrag)
+                Toggle("2本指のピンチで表示を拡大・縮小", isOn: $padPinchZoom)
                 Toggle("4本指スワイプ（操作スペース・Mission Control）", isOn: $fourFingerSwipes)
                 Picker("4本指で下にスワイプ", selection: $fourFingerDownAction) {
                     ForEach(ClientPrefs.FourFingerDownAction.allCases) { item in
