@@ -1,7 +1,7 @@
 import RemoteCore
 import SwiftUI
 
-/// 「メニュー」：画質・音声・Mac の操作・クリップボード・通信状況・切断
+/// 「メニュー」：画質・音声・Mac のロック・クリップボード・通信状況・切断（Mac の操作は「アクション」にまとめる）
 struct SessionMenuSheet: View {
     @ObservedObject var session: RemoteSession
     @Binding var fullscreen: Bool
@@ -50,20 +50,17 @@ struct SessionMenuSheet: View {
                     }
                 }
 
-                Section("Macの操作") {
-                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 96), spacing: 10)], spacing: 10) {
-                        ActionTile(title: "Mission Control", symbol: "rectangle.3.group") { system(.missionControl) }
-                        ActionTile(title: "アプリのウインドウ", symbol: "macwindow.on.rectangle") { system(.appExpose) }
-                        ActionTile(title: "デスクトップ", symbol: "menubar.dock.rectangle") { system(.showDesktop) }
-                        ActionTile(title: "左のスペース", symbol: "arrow.left.square") { system(.spaceLeft) }
-                        ActionTile(title: "右のスペース", symbol: "arrow.right.square") { system(.spaceRight) }
-                        ActionTile(title: "画面を起こす", symbol: "sun.max") { session.send(.wakeDisplay) }
-                        ActionTile(title: "Macをロック", symbol: "lock") { system(.lockScreen) }
-                        if session.hostStatus?.screenLocked == true {
-                            ActionTile(title: "ロック解除…", symbol: "lock.open") { onUnlock() }
+                Section("Macのロック") {
+                    Button {
+                        system(.lockScreen)
+                    } label: {
+                        Label("Macをロック", systemImage: "lock")
+                    }
+                    if session.hostStatus?.screenLocked == true {
+                        Button(action: onUnlock) {
+                            Label("ロック解除…", systemImage: "lock.open")
                         }
                     }
-                    .padding(.vertical, 4)
                 }
 
                 Section {
@@ -123,24 +120,6 @@ struct SessionMenuSheet: View {
         session.send(.systemAction(action))
         Haptics.click()
         dismiss()
-    }
-}
-
-private struct ActionTile: View {
-    let title: String
-    let symbol: String
-    let action: () -> Void
-
-    var body: some View {
-        Button(action: action) {
-            VStack(spacing: 6) {
-                Image(systemName: symbol).font(.title3)
-                Text(title).font(.caption2).multilineTextAlignment(.center).lineLimit(2)
-            }
-            .frame(maxWidth: .infinity, minHeight: 64)
-            .background(Color(uiColor: .tertiarySystemFill), in: RoundedRectangle(cornerRadius: 12))
-        }
-        .buttonStyle(.plain)
     }
 }
 

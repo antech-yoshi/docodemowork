@@ -10,6 +10,7 @@ struct SessionScreen: View {
     @StateObject private var inputState = InputState()
     @State private var router = InputRouter()
     @State private var inputActive = false
+    @State private var showActions = false
     @State private var showMenu = false
     @State private var showUnlock = false
     @State private var showStats = false
@@ -35,7 +36,7 @@ struct SessionScreen: View {
             layout {
                 // 映像の列は常に2番目に置く（向きで並びを変えても作り直されないように）
                 if isLandscape, toolbarVisible {
-                    SideToolbar(session: session, inputActive: $inputActive, showMenu: $showMenu, showStats: $showStats)
+                    SideToolbar(session: session, inputActive: $inputActive, showActions: $showActions, showMenu: $showMenu, showStats: $showStats)
                         // Dynamic Island が右にあるときは、左端の空いた安全領域までバーを寄せる
                         .padding(.leading, islandSide == .right ? 8 - safeLeading : 0)
                         .transition(.move(edge: .leading).combined(with: .opacity))
@@ -48,8 +49,12 @@ struct SessionScreen: View {
                     }
                 }
                 if !isLandscape, toolbarVisible {
-                    SessionToolbar(inputActive: $inputActive, showMenu: $showMenu)
+                    SessionToolbar(inputActive: $inputActive, showActions: $showActions, showMenu: $showMenu)
                 }
+            }
+            if showActions {
+                ActionPanel(session: session, onSpotlight: { inputActive = true }, onClose: { showActions = false })
+                    .transition(.opacity)
             }
         }
         .onGeometryChange(for: CGFloat.self) { $0.safeAreaInsets.leading } action: { safeLeading = $0 }
@@ -94,6 +99,7 @@ struct SessionScreen: View {
             withAnimation(.easeOut(duration: 0.2)) { keyboardVisible = false }
         }
         .animation(.easeOut(duration: 0.2), value: inputActive)
+        .animation(.easeOut(duration: 0.2), value: showActions)
         .animation(.easeOut(duration: 0.2), value: fullscreen)
     }
 
@@ -164,11 +170,13 @@ enum IslandSide {
 /// 縦向きのときの下部の操作バー（アイコンだけ）
 struct SessionToolbar: View {
     @Binding var inputActive: Bool
+    @Binding var showActions: Bool
     @Binding var showMenu: Bool
 
     var body: some View {
         HStack(spacing: 4) {
             ToolbarIconButton(symbol: "keyboard", label: "入力", selected: inputActive, stretch: true) { inputActive.toggle() }
+            ToolbarIconButton(symbol: "square.grid.2x2", label: "アクション", selected: showActions, stretch: true) { showActions = true }
             ToolbarIconButton(symbol: "slider.horizontal.3", label: "メニュー", selected: false, stretch: true) { showMenu = true }
         }
         .padding(5)
@@ -183,6 +191,7 @@ struct SessionToolbar: View {
 struct SideToolbar: View {
     @ObservedObject var session: RemoteSession
     @Binding var inputActive: Bool
+    @Binding var showActions: Bool
     @Binding var showMenu: Bool
     @Binding var showStats: Bool
 
@@ -210,6 +219,7 @@ struct SideToolbar: View {
             Divider().frame(width: 28)
 
             ToolbarIconButton(symbol: "keyboard", label: "入力", selected: inputActive) { inputActive.toggle() }
+            ToolbarIconButton(symbol: "square.grid.2x2", label: "アクション", selected: showActions) { showActions = true }
             ToolbarIconButton(symbol: "slider.horizontal.3", label: "メニュー", selected: false) { showMenu = true }
         }
         .padding(.vertical, 8)
