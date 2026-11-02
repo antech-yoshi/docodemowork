@@ -9,7 +9,6 @@ struct SessionScreen: View {
 
     @StateObject private var inputState = InputState()
     @State private var router = InputRouter()
-    @State private var mode: SessionMode = .screen
     @State private var inputActive = false
     @State private var showMenu = false
     @State private var showUnlock = false
@@ -36,7 +35,7 @@ struct SessionScreen: View {
             layout {
                 // 映像の列は常に2番目に置く（向きで並びを変えても作り直されないように）
                 if isLandscape, toolbarVisible {
-                    SideToolbar(session: session, mode: $mode, inputActive: $inputActive, showMenu: $showMenu, showStats: $showStats)
+                    SideToolbar(session: session, inputActive: $inputActive, showMenu: $showMenu, showStats: $showStats)
                         // Dynamic Island が右にあるときは、左端の空いた安全領域までバーを寄せる
                         .padding(.leading, islandSide == .right ? 8 - safeLeading : 0)
                         .transition(.move(edge: .leading).combined(with: .opacity))
@@ -49,7 +48,7 @@ struct SessionScreen: View {
                     }
                 }
                 if !isLandscape, toolbarVisible {
-                    SessionToolbar(mode: $mode, inputActive: $inputActive, showMenu: $showMenu)
+                    SessionToolbar(inputActive: $inputActive, showMenu: $showMenu)
                 }
             }
         }
@@ -78,10 +77,6 @@ struct SessionScreen: View {
             UnlockSheet(session: session)
                 .presentationDetents([.medium])
         }
-        .onChange(of: mode) {
-            Haptics.select()
-            if inputActive && mode == .pad { inputActive = false }
-        }
         .onChange(of: inputActive) {
             if !inputActive { router.focusCanvas() }
         }
@@ -105,12 +100,12 @@ struct SessionScreen: View {
     /// 映像（トラックパッド）と、その上に重ねる状態表示
     private var contentArea: some View {
         ZStack(alignment: .top) {
-            SessionCanvas(session: session, inputState: inputState, router: router, mode: mode) { orientation in
+            SessionCanvas(session: session, inputState: inputState, router: router) { orientation in
                 islandSide = IslandSide(orientation)
             }
             .ignoresSafeArea(edges: canvasIgnoredEdges)
             if !fullscreen {
-                StatusOverlay(session: session, mode: mode, showsPill: !isLandscape, showStats: $showStats, onUnlock: { showUnlock = true })
+                StatusOverlay(session: session, showsPill: !isLandscape, showStats: $showStats, onUnlock: { showUnlock = true })
                     .padding(.top, 4)
             } else {
                 HStack {
@@ -168,14 +163,11 @@ enum IslandSide {
 
 /// 縦向きのときの下部の操作バー（アイコンだけ）
 struct SessionToolbar: View {
-    @Binding var mode: SessionMode
     @Binding var inputActive: Bool
     @Binding var showMenu: Bool
 
     var body: some View {
         HStack(spacing: 4) {
-            ToolbarIconButton(symbol: "display", label: "画面", selected: mode == .screen, stretch: true) { mode = .screen }
-            ToolbarIconButton(symbol: "hand.point.up.left", label: "パッド", selected: mode == .pad, stretch: true) { mode = .pad }
             ToolbarIconButton(symbol: "keyboard", label: "入力", selected: inputActive, stretch: true) { inputActive.toggle() }
             ToolbarIconButton(symbol: "slider.horizontal.3", label: "メニュー", selected: false, stretch: true) { showMenu = true }
         }
@@ -190,7 +182,6 @@ struct SessionToolbar: View {
 /// 横向きのときの左側の操作バー（アイコンだけ）。接続状態もここにまとめて、映像の上には重ねない。
 struct SideToolbar: View {
     @ObservedObject var session: RemoteSession
-    @Binding var mode: SessionMode
     @Binding var inputActive: Bool
     @Binding var showMenu: Bool
     @Binding var showStats: Bool
@@ -218,8 +209,6 @@ struct SideToolbar: View {
 
             Divider().frame(width: 28)
 
-            ToolbarIconButton(symbol: "display", label: "画面", selected: mode == .screen) { mode = .screen }
-            ToolbarIconButton(symbol: "hand.point.up.left", label: "パッド", selected: mode == .pad) { mode = .pad }
             ToolbarIconButton(symbol: "keyboard", label: "入力", selected: inputActive) { inputActive.toggle() }
             ToolbarIconButton(symbol: "slider.horizontal.3", label: "メニュー", selected: false) { showMenu = true }
         }
@@ -287,8 +276,7 @@ extension RemoteSession {
 /// 上部の状態表示とお知らせ
 struct StatusOverlay: View {
     @ObservedObject var session: RemoteSession
-    let mode: SessionMode
-    /// 横向きでは接続状態を右の操作バーに出すので、上の表示は省く
+    /// 横向きでは接続状態を左の操作バーに出すので、上の表示は省く
     var showsPill = true
     @Binding var showStats: Bool
     let onUnlock: () -> Void
@@ -346,9 +334,6 @@ struct StatusOverlay: View {
                         .font(.caption2)
                         .foregroundStyle(.yellow)
                         .accessibilityLabel("非表示の警告 \(hiddenWarningCount)件")
-                }
-                if mode == .pad {
-                    Image(systemName: "hand.point.up.left.fill").font(.caption2).foregroundStyle(Color.accentColor)
                 }
                 if session.audioEnabled {
                     Image(systemName: "speaker.wave.2.fill").font(.caption2).foregroundStyle(.secondary)

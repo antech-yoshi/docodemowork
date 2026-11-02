@@ -19,8 +19,6 @@ struct SettingsView: View {
     @AppStorage(ClientPrefs.Key.fourFingerSwipes) private var fourFingerSwipes = true
     @AppStorage(ClientPrefs.Key.fourFingerDownAction) private var fourFingerDownAction = ClientPrefs.FourFingerDownAction.closeMissionControl.rawValue
     @AppStorage(ClientPrefs.Key.haptics) private var haptics = true
-    @AppStorage(ClientPrefs.Key.screenTapToClick) private var screenTapToClick = true
-    @AppStorage(ClientPrefs.Key.padShowsScreen) private var padShowsScreen = true
     @AppStorage(ClientPrefs.Key.followPointer) private var followPointer = true
     @AppStorage(ClientPrefs.Key.qualityWiFi) private var qualityWiFi = QualityPreset.standard.rawValue
     @AppStorage(ClientPrefs.Key.qualityCellular) private var qualityCellular = QualityPreset.saver.rawValue
@@ -65,13 +63,11 @@ struct SettingsView: View {
             }
 
             Section {
-                Toggle("画面モードでタップした場所をクリック", isOn: $screenTapToClick)
-                Toggle("トラックパッドモードでも画面を表示", isOn: $padShowsScreen)
                 Toggle("拡大中はポインターに合わせて表示を動かす", isOn: $followPointer)
             } header: {
                 Text("画面表示")
             } footer: {
-                Text("画面モードではピンチで拡大・縮小、ドラッグで表示範囲を移動します。iPhone側に疑似カーソルは表示せず、映像内のMacのポインターがそのまま見えます。")
+                Text("トラックパッドの背景にMacの画面を表示します。iPhone側に疑似カーソルは表示せず、映像内のMacのポインターがそのまま見えます。")
             }
 
             Section {

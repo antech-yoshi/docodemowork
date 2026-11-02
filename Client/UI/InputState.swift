@@ -2,12 +2,6 @@ import Combine
 import RemoteCore
 import UIKit
 
-/// 画面モード（見る）とトラックパッドモード（操作する）
-enum SessionMode: String {
-    case screen
-    case pad
-}
-
 /// ショートカットバーの修飾キー（⌘⌥⌃⇧）。1回タップで次の1操作だけ、長押しで固定。
 @MainActor
 final class InputState: ObservableObject {

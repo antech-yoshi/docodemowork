@@ -22,44 +22,23 @@ final class VideoView: UIView {
     }
 }
 
-/// ほぼ全面をトラックパッドにするビュー。疑似カーソルは描かず、タッチを相対操作として送る。
+/// 映像の上に透明に重ねて、ほぼ全面をトラックパッドにするビュー。疑似カーソルは描かず、タッチを相対操作として送る。
 final class TrackpadView: UIView {
     let engine = TrackpadGestureEngine()
     private var displayLink: CADisplayLink?
-    private let hintLabel = UILabel()
-
-    var showsScreenBehind = true {
-        didSet { updateAppearance() }
-    }
 
     override init(frame: CGRect) {
         super.init(frame: frame)
         isMultipleTouchEnabled = true
         isExclusiveTouch = true
-        hintLabel.text = "TRACKPAD\n画面のどこでも指で操作"
-        hintLabel.numberOfLines = 2
-        hintLabel.textAlignment = .center
-        hintLabel.font = .systemFont(ofSize: 15, weight: .semibold)
-        hintLabel.textColor = UIColor.secondaryLabel
-        hintLabel.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(hintLabel)
-        NSLayoutConstraint.activate([
-            hintLabel.centerXAnchor.constraint(equalTo: centerXAnchor),
-            hintLabel.centerYAnchor.constraint(equalTo: centerYAnchor),
-        ])
+        backgroundColor = .clear
         isAccessibilityElement = true
         accessibilityLabel = "トラックパッド"
         accessibilityHint = "1本指でポインター移動、タップでクリック、2本指でスクロール、ピンチで表示の拡大縮小"
-        updateAppearance()
     }
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError() }
-
-    private func updateAppearance() {
-        backgroundColor = showsScreenBehind ? UIColor.black.withAlphaComponent(0.001) : UIColor.secondarySystemBackground
-        hintLabel.isHidden = showsScreenBehind
-    }
 
     private func points(_ touches: Set<UITouch>) -> [TouchPoint] {
         touches.map { touch in
@@ -87,12 +66,6 @@ final class TrackpadView: UIView {
         stopTickingIfIdle()
     }
 
-    func reset() {
-        engine.reset()
-        displayLink?.invalidate()
-        displayLink = nil
-    }
-
     /// 長押しの判定のため、触れている間だけ画面更新ごとに時間を進める
     private func startTicking() {
         guard displayLink == nil else { return }
@@ -113,7 +86,7 @@ final class TrackpadView: UIView {
 }
 
 /// セッション画面の UIKit 部分。映像（拡大・移動）、トラックパッド、ハードウェアキーボードの受け口。
-final class SessionCanvasController: UIViewController, UIScrollViewDelegate, UIGestureRecognizerDelegate {
+final class SessionCanvasController: UIViewController, UIScrollViewDelegate {
     let session: RemoteSession
     let inputState: InputState
 
@@ -123,19 +96,12 @@ final class SessionCanvasController: UIViewController, UIScrollViewDelegate, UIG
     private var buttonModifiers: KeyModifiers = []
     private var cancellables = Set<AnyCancellable>()
     private var lastLaidOutSize: CGSize = .zero
-    /// パッドモードのピンチ：始めたときの倍率と、指の下にあった映像上の点
+    /// ピンチ：始めたときの倍率と、指の下にあった映像上の点
     private var pinchStartZoom: CGFloat = 1
     private var pinchAnchor: CGPoint?
 
     /// 画面の向き（Dynamic Island がどちら側か）が変わったとき
     var onInterfaceOrientationChange: ((UIInterfaceOrientation) -> Void)?
-
-    var mode: SessionMode = .screen {
-        didSet {
-            guard mode != oldValue else { return }
-            applyMode()
-        }
-    }
 
     init(session: RemoteSession, inputState: InputState) {
         self.session = session
@@ -153,11 +119,11 @@ final class SessionCanvasController: UIViewController, UIScrollViewDelegate, UIG
         scrollView.delegate = self
         scrollView.minimumZoomScale = 1
         scrollView.maximumZoomScale = 8
-        scrollView.bouncesZoom = true
+        // 映像は指で直接動かさない（拡大・移動はトラックパッドのピンチとポインターの追従で行う）
+        scrollView.isUserInteractionEnabled = false
         scrollView.showsVerticalScrollIndicator = false
         scrollView.showsHorizontalScrollIndicator = false
         scrollView.contentInsetAdjustmentBehavior = .never
-        scrollView.delaysContentTouches = false
         scrollView.frame = view.bounds
         scrollView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         view.addSubview(scrollView)
@@ -173,17 +139,6 @@ final class SessionCanvasController: UIViewController, UIScrollViewDelegate, UIG
         view.addSubview(trackpadView)
         trackpadView.engine.onAction = { [weak self] action in self?.perform(action) }
 
-        let tap = UITapGestureRecognizer(target: self, action: #selector(screenTapped(_:)))
-        let twoFingerTap = UITapGestureRecognizer(target: self, action: #selector(screenTwoFingerTapped(_:)))
-        twoFingerTap.numberOfTouchesRequired = 2
-        let longPress = UILongPressGestureRecognizer(target: self, action: #selector(screenLongPressed(_:)))
-        longPress.minimumPressDuration = 0.5
-        for recognizer in [tap, twoFingerTap, longPress] {
-            recognizer.delegate = self
-            scrollView.addGestureRecognizer(recognizer)
-        }
-        tap.require(toFail: twoFingerTap)
-
         session.$videoSize
             .receive(on: RunLoop.main)
             .sink { [weak self] _ in self?.layoutVideo(force: true) }
@@ -195,7 +150,6 @@ final class SessionCanvasController: UIViewController, UIScrollViewDelegate, UIG
             .store(in: &cancellables)
 
         reloadPreferences()
-        applyMode()
     }
 
     override func viewDidAppear(_ animated: Bool) {
@@ -251,27 +205,10 @@ final class SessionCanvasController: UIViewController, UIScrollViewDelegate, UIG
         HardwareKeyForwarder.forward(presses, isDown: isDown, to: session)
     }
 
-    // MARK: - モード
-
-    private func applyMode() {
-        trackpadView.reset()
-        session.send(.releaseAll)
-        switch mode {
-        case .screen:
-            trackpadView.isHidden = true
-            scrollView.isUserInteractionEnabled = true
-            videoView.isHidden = false
-        case .pad:
-            trackpadView.isHidden = false
-            scrollView.isUserInteractionEnabled = false
-            videoView.isHidden = !ClientPrefs.padShowsScreen
-        }
-    }
+    // MARK: - 設定
 
     private func reloadPreferences() {
         trackpadView.engine.configuration = ClientPrefs.trackpadConfiguration
-        trackpadView.showsScreenBehind = ClientPrefs.padShowsScreen
-        if mode == .pad { videoView.isHidden = !ClientPrefs.padShowsScreen }
     }
 
     // MARK: - トラックパッド操作 → Mac
@@ -316,38 +253,6 @@ final class SessionCanvasController: UIViewController, UIScrollViewDelegate, UIG
         if let action { session.send(.systemAction(action)) }
     }
 
-    // MARK: - 画面モードのタッチ操作（補助）
-
-    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool {
-        true
-    }
-
-    @objc private func screenTapped(_ gesture: UITapGestureRecognizer) {
-        guard ClientPrefs.screenTapToClick else { return }
-        clickAbsolute(at: gesture.location(in: videoView), button: .left)
-    }
-
-    @objc private func screenTwoFingerTapped(_ gesture: UITapGestureRecognizer) {
-        guard ClientPrefs.screenTapToClick else { return }
-        clickAbsolute(at: gesture.location(in: videoView), button: .right)
-    }
-
-    @objc private func screenLongPressed(_ gesture: UILongPressGestureRecognizer) {
-        guard gesture.state == .began, ClientPrefs.screenTapToClick, scrollView.isZooming == false else { return }
-        Haptics.strong()
-        clickAbsolute(at: gesture.location(in: videoView), button: .right)
-    }
-
-    private func clickAbsolute(at point: CGPoint, button: MouseButton) {
-        let bounds = videoView.bounds
-        guard bounds.width > 0, bounds.height > 0, bounds.contains(point) else { return }
-        session.send(.pointerAbsolute(x: Float(point.x / bounds.width), y: Float(point.y / bounds.height)))
-        let modifiers = inputState.consume()
-        session.send(.mouseButton(button, isDown: true, modifiers: modifiers))
-        session.send(.mouseButton(button, isDown: false, modifiers: modifiers))
-        Haptics.click()
-    }
-
     // MARK: - 映像の配置・拡大
 
     func viewForZooming(in scrollView: UIScrollView) -> UIView? { videoView }
@@ -376,7 +281,7 @@ final class SessionCanvasController: UIViewController, UIScrollViewDelegate, UIG
         scrollView.contentInset = UIEdgeInsets(top: insetY, left: insetX, bottom: insetY, right: insetX)
     }
 
-    /// パッドモードの2本指ピンチで iPhone 側の表示を拡大・縮小する（Mac には何も送らない）。
+    /// 2本指のピンチで iPhone 側の表示を拡大・縮小する（Mac には何も送らない）。
     /// 指の下にあった映像上の点が、指の中点に付いてくるように表示範囲も動かす。
     private func applyPinch(scale: CGFloat, center: CGPoint, phase: PinchPhase) {
         switch phase {
@@ -413,7 +318,7 @@ final class SessionCanvasController: UIViewController, UIScrollViewDelegate, UIG
 
     /// 拡大中のトラックパッド操作では、Mac のポインターが画面外に出ないよう表示範囲を追従させる
     private func follow(_ normalized: CGPoint) {
-        guard mode == .pad, ClientPrefs.followPointer, scrollView.zoomScale > 1.01 else { return }
+        guard ClientPrefs.followPointer, scrollView.zoomScale > 1.01 else { return }
         let bounds = videoView.bounds
         let point = videoView.convert(CGPoint(x: normalized.x * bounds.width, y: normalized.y * bounds.height), to: scrollView)
         let visible = scrollView.bounds
@@ -448,7 +353,6 @@ struct SessionCanvas: UIViewControllerRepresentable {
     let session: RemoteSession
     let inputState: InputState
     let router: InputRouter
-    var mode: SessionMode
     var onInterfaceOrientationChange: (UIInterfaceOrientation) -> Void
 
     func makeUIViewController(context: Context) -> SessionCanvasController {
@@ -458,7 +362,6 @@ struct SessionCanvas: UIViewControllerRepresentable {
     }
 
     func updateUIViewController(_ controller: SessionCanvasController, context: Context) {
-        controller.mode = mode
         controller.onInterfaceOrientationChange = onInterfaceOrientationChange
     }
 }

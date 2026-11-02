@@ -16,8 +16,6 @@ enum ClientPrefs {
         static let fourFingerSwipes = "fourFingerSwipes"
         static let fourFingerDownAction = "fourFingerDownAction"
         static let haptics = "haptics"
-        static let screenTapToClick = "screenTapToClick"
-        static let padShowsScreen = "padShowsScreen"
         static let followPointer = "followPointer"
         static let qualityWiFi = "qualityWiFi"
         static let qualityCellular = "qualityCellular"
@@ -114,8 +112,6 @@ enum ClientPrefs {
             Key.fourFingerSwipes: true,
             Key.fourFingerDownAction: FourFingerDownAction.closeMissionControl.rawValue,
             Key.haptics: true,
-            Key.screenTapToClick: true,
-            Key.padShowsScreen: true,
             Key.followPointer: true,
             Key.qualityWiFi: QualityPreset.standard.rawValue,
             Key.qualityCellular: QualityPreset.saver.rawValue,
@@ -130,8 +126,6 @@ enum ClientPrefs {
     private static var d: UserDefaults { .standard }
 
     static var haptics: Bool { d.bool(forKey: Key.haptics) }
-    static var screenTapToClick: Bool { d.bool(forKey: Key.screenTapToClick) }
-    static var padShowsScreen: Bool { d.bool(forKey: Key.padShowsScreen) }
     static var followPointer: Bool { d.bool(forKey: Key.followPointer) }
     static var fourFingerSwipes: Bool { d.bool(forKey: Key.fourFingerSwipes) }
     static var audioEnabled: Bool { d.bool(forKey: Key.audioEnabled) }
