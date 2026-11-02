@@ -149,6 +149,10 @@ struct InputBar: View {
 
     @AppStorage(ClientPrefs.Key.textSendMode) private var sendModeRaw = ClientPrefs.TextSendMode.immediate.rawValue
     @AppStorage(ClientPrefs.Key.shortcutIDs) private var shortcutIDsRaw = ShortcutCatalog.defaultIDs.joined(separator: ",")
+    @Environment(\.verticalSizeClass) private var verticalSizeClass
+
+    /// 横向きでは1段にまとめて、キーボードの上に残る映像の高さを確保する
+    private var isLandscape: Bool { verticalSizeClass == .compact }
 
     private var sendMode: ClientPrefs.TextSendMode {
         ClientPrefs.TextSendMode(rawValue: sendModeRaw) ?? .immediate
@@ -159,7 +163,9 @@ struct InputBar: View {
     }
 
     var body: some View {
-        VStack(spacing: 8) {
+        // 縦横で並べ方だけを変える（入力欄を作り直すとキーボードが閉じてしまうため AnyLayout を使う）
+        let layout = isLandscape ? AnyLayout(HStackLayout(spacing: 4)) : AnyLayout(VStackLayout(spacing: 8))
+        layout {
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 6) {
                     ModifierKey(symbol: "⌘", name: "command", modifier: .command, state: inputState)
@@ -230,8 +236,9 @@ struct InputBar: View {
                 .accessibilityLabel("キーボードを閉じる")
             }
             .padding(.horizontal, 12)
+            .frame(width: isLandscape ? 340 : nil)
         }
-        .padding(.vertical, 8)
+        .padding(.vertical, isLandscape ? 6 : 8)
         .background(.bar)
     }
 

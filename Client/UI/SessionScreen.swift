@@ -1,7 +1,7 @@
 import RemoteCore
 import SwiftUI
 
-/// 接続中の全画面。上に状態表示、中央に Mac の映像（またはトラックパッド）、下に操作バー。
+/// 接続中の全画面。縦向きは下に操作バー、横向きは右に操作バーを置き、Mac の映像をできるだけ大きく表示する。
 struct SessionScreen: View {
     @ObservedObject var session: RemoteSession
     let onClose: () -> Void
@@ -12,44 +12,35 @@ struct SessionScreen: View {
     @State private var inputActive = false
     @State private var showMenu = false
     @State private var showUnlock = false
+    @State private var showStats = false
     @State private var fullscreen = false
     @State private var keyboardVisible = false
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.verticalSizeClass) private var verticalSizeClass
+
+    /// iPhone を横に持っているとき（高さ方向が狭い）
+    private var isLandscape: Bool { verticalSizeClass == .compact }
 
     var body: some View {
+        // 縦横で並べ方だけを切り替える（AnyLayout なら映像のビューは作り直されない）
+        let layout = isLandscape ? AnyLayout(HStackLayout(spacing: 0)) : AnyLayout(VStackLayout(spacing: 0))
         ZStack {
             Color.black.ignoresSafeArea()
-            VStack(spacing: 0) {
-                ZStack(alignment: .top) {
-                    SessionCanvas(session: session, inputState: inputState, router: router, mode: mode)
-                        .ignoresSafeArea(edges: fullscreen ? .all : .horizontal)
-                    if !fullscreen {
-                        StatusOverlay(session: session, mode: mode, onUnlock: { showUnlock = true })
-                            .padding(.top, 4)
-                    } else {
-                        HStack {
-                            Spacer()
-                            Button {
-                                withAnimation { fullscreen = false }
-                            } label: {
-                                Image(systemName: "arrow.down.right.and.arrow.up.left")
-                                    .font(.callout.weight(.semibold))
-                                    .padding(10)
-                                    .glassEffect(.regular.interactive(), in: .circle)
-                            }
-                            .accessibilityLabel("全画面表示を終了")
-                            .padding(.trailing, 12)
-                        }
-                        .padding(.top, 6)
+            layout {
+                VStack(spacing: 0) {
+                    contentArea
+                    if inputActive {
+                        InputBar(session: session, inputState: inputState, isActive: $inputActive, router: router)
+                            .transition(.move(edge: .bottom).combined(with: .opacity))
                     }
-                    ConnectionOverlay(session: session, onClose: onClose)
-                }
-                if inputActive {
-                    InputBar(session: session, inputState: inputState, isActive: $inputActive, router: router)
-                        .transition(.move(edge: .bottom).combined(with: .opacity))
                 }
                 if !fullscreen, !keyboardVisible {
-                    SessionToolbar(mode: $mode, inputActive: $inputActive, showMenu: $showMenu)
+                    if isLandscape {
+                        SideToolbar(session: session, mode: $mode, inputActive: $inputActive, showMenu: $showMenu, showStats: $showStats)
+                            .transition(.move(edge: .trailing).combined(with: .opacity))
+                    } else {
+                        SessionToolbar(mode: $mode, inputActive: $inputActive, showMenu: $showMenu)
+                    }
                 }
             }
         }
@@ -100,9 +91,43 @@ struct SessionScreen: View {
         .animation(.easeOut(duration: 0.2), value: inputActive)
         .animation(.easeOut(duration: 0.2), value: fullscreen)
     }
+
+    /// 映像（トラックパッド）と、その上に重ねる状態表示
+    private var contentArea: some View {
+        ZStack(alignment: .top) {
+            SessionCanvas(session: session, inputState: inputState, router: router, mode: mode)
+                .ignoresSafeArea(edges: canvasIgnoredEdges)
+            if !fullscreen {
+                StatusOverlay(session: session, mode: mode, showsPill: !isLandscape, showStats: $showStats, onUnlock: { showUnlock = true })
+                    .padding(.top, 4)
+            } else {
+                HStack {
+                    Spacer()
+                    Button {
+                        withAnimation { fullscreen = false }
+                    } label: {
+                        Image(systemName: "arrow.down.right.and.arrow.up.left")
+                            .font(.callout.weight(.semibold))
+                            .padding(10)
+                            .glassEffect(.regular.interactive(), in: .circle)
+                    }
+                    .accessibilityLabel("全画面表示を終了")
+                    .padding(.trailing, 12)
+                }
+                .padding(.top, 6)
+            }
+            ConnectionOverlay(session: session, onClose: onClose)
+        }
+    }
+
+    /// 映像を画面の端まで広げる方向。横向きは上下と左端まで使い、右側だけ操作バーに空ける。
+    private var canvasIgnoredEdges: Edge.Set {
+        if fullscreen { return .all }
+        return isLandscape ? [.top, .bottom, .leading] : .horizontal
+    }
 }
 
-/// 下部の操作バー（画面 / パッド / 入力 / メニュー）
+/// 縦向きのときの下部の操作バー（アイコンだけ）
 struct SessionToolbar: View {
     @Binding var mode: SessionMode
     @Binding var inputActive: Bool
@@ -110,38 +135,113 @@ struct SessionToolbar: View {
 
     var body: some View {
         HStack(spacing: 4) {
-            ToolbarItemButton(title: "画面", symbol: "display", selected: mode == .screen) { mode = .screen }
-            ToolbarItemButton(title: "パッド", symbol: "hand.point.up.left", selected: mode == .pad) { mode = .pad }
-            ToolbarItemButton(title: "入力", symbol: "keyboard", selected: inputActive) { inputActive.toggle() }
-            ToolbarItemButton(title: "メニュー", symbol: "slider.horizontal.3", selected: false) { showMenu = true }
+            ToolbarIconButton(symbol: "display", label: "画面", selected: mode == .screen, stretch: true) { mode = .screen }
+            ToolbarIconButton(symbol: "hand.point.up.left", label: "パッド", selected: mode == .pad, stretch: true) { mode = .pad }
+            ToolbarIconButton(symbol: "keyboard", label: "入力", selected: inputActive, stretch: true) { inputActive.toggle() }
+            ToolbarIconButton(symbol: "slider.horizontal.3", label: "メニュー", selected: false, stretch: true) { showMenu = true }
         }
-        .padding(6)
-        .glassEffect(.regular, in: .rect(cornerRadius: 26))
+        .padding(5)
+        .glassEffect(.regular, in: .rect(cornerRadius: 24))
         .padding(.horizontal, 12)
         .padding(.top, 6)
         .padding(.bottom, 2)
     }
 }
 
-private struct ToolbarItemButton: View {
-    let title: String
+/// 横向きのときの右側の操作バー（アイコンだけ）。接続状態もここにまとめて、映像の上には重ねない。
+struct SideToolbar: View {
+    @ObservedObject var session: RemoteSession
+    @Binding var mode: SessionMode
+    @Binding var inputActive: Bool
+    @Binding var showMenu: Bool
+    @Binding var showStats: Bool
+
+    var body: some View {
+        VStack(spacing: 6) {
+            Button {
+                withAnimation { showStats.toggle() }
+            } label: {
+                VStack(spacing: 3) {
+                    Circle().fill(session.indicatorColor).frame(width: 9, height: 9)
+                    Text(session.stats.rttMilliseconds.map { "\($0)ms" } ?? "--")
+                        .font(.system(size: 9, weight: .medium).monospacedDigit())
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.7)
+                }
+                .frame(width: 44, height: 36)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("通信状況")
+            .accessibilityValue(session.statusLabel)
+            .accessibilityHint("通信状況の詳細を表示")
+
+            Divider().frame(width: 28)
+
+            ToolbarIconButton(symbol: "display", label: "画面", selected: mode == .screen) { mode = .screen }
+            ToolbarIconButton(symbol: "hand.point.up.left", label: "パッド", selected: mode == .pad) { mode = .pad }
+            ToolbarIconButton(symbol: "keyboard", label: "入力", selected: inputActive) { inputActive.toggle() }
+            ToolbarIconButton(symbol: "slider.horizontal.3", label: "メニュー", selected: false) { showMenu = true }
+        }
+        .padding(.vertical, 8)
+        .padding(.horizontal, 5)
+        .glassEffect(.regular, in: .rect(cornerRadius: 26))
+        .padding(.horizontal, 6)
+    }
+}
+
+private struct ToolbarIconButton: View {
     let symbol: String
+    let label: String
     let selected: Bool
+    /// 横に並べるとき（縦向き）は幅いっぱいに広げる
+    var stretch = false
     let action: () -> Void
 
     var body: some View {
         Button(action: action) {
-            VStack(spacing: 3) {
-                Image(systemName: symbol).font(.system(size: 19, weight: .medium))
-                Text(title).font(.system(size: 11, weight: .medium))
-            }
-            .frame(maxWidth: .infinity, minHeight: 50)
-            .foregroundStyle(selected ? Color.accentColor : Color.primary)
-            .background(selected ? Color.accentColor.opacity(0.18) : .clear, in: RoundedRectangle(cornerRadius: 20))
-            .contentShape(Rectangle())
+            Image(systemName: symbol)
+                .font(.system(size: 20, weight: .medium))
+                .frame(width: stretch ? nil : 44, height: 44)
+                .frame(maxWidth: stretch ? .infinity : nil)
+                .foregroundStyle(selected ? Color.accentColor : Color.primary)
+                .background(selected ? Color.accentColor.opacity(0.2) : .clear, in: RoundedRectangle(cornerRadius: 14))
+                .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .accessibilityLabel(label)
         .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+}
+
+extension RemoteSession {
+    /// 接続状態を表す色（遅延が大きいほど黄・赤）
+    var indicatorColor: Color {
+        guard isConnected else { return .orange }
+        switch stats.quality {
+        case .good, .unknown: return .green
+        case .fair: return .yellow
+        case .poor: return .red
+        }
+    }
+
+    /// 「良好 23ms」などの短い状態表示
+    var statusLabel: String {
+        switch phase {
+        case .connecting: return "接続中…"
+        case .connected:
+            let label: String = switch stats.quality {
+            case .good, .unknown: "良好"
+            case .fair: "普通"
+            case .poor: "不安定"
+            }
+            if let rtt = stats.rttMilliseconds { return "\(label) \(rtt)ms" }
+            return label
+        case .reconnecting: return "再接続中…"
+        case .suspended: return "一時停止"
+        case .failed, .ended: return "切断"
+        }
     }
 }
 
@@ -149,42 +249,18 @@ private struct ToolbarItemButton: View {
 struct StatusOverlay: View {
     @ObservedObject var session: RemoteSession
     let mode: SessionMode
+    /// 横向きでは接続状態を右の操作バーに出すので、上の表示は省く
+    var showsPill = true
+    @Binding var showStats: Bool
     let onUnlock: () -> Void
-    @State private var showStats = false
     /// ×で閉じた警告（状態表示をタップすると再表示する）
     @State private var dismissed: Set<String> = []
 
     var body: some View {
         VStack(spacing: 6) {
-            Button {
-                withAnimation {
-                    showStats.toggle()
-                    if showStats { dismissed.removeAll() }
-                }
-            } label: {
-                HStack(spacing: 6) {
-                    Circle().fill(dotColor).frame(width: 8, height: 8)
-                    Text(session.host.name).font(.caption.weight(.semibold)).lineLimit(1)
-                    Text(statusText).font(.caption).foregroundStyle(.secondary)
-                    if hiddenWarningCount > 0 {
-                        Label("\(hiddenWarningCount)", systemImage: "exclamationmark.triangle.fill")
-                            .font(.caption2)
-                            .foregroundStyle(.yellow)
-                            .accessibilityLabel("非表示の警告 \(hiddenWarningCount)件")
-                    }
-                    if mode == .pad {
-                        Image(systemName: "hand.point.up.left.fill").font(.caption2).foregroundStyle(Color.accentColor)
-                    }
-                    if session.audioEnabled {
-                        Image(systemName: "speaker.wave.2.fill").font(.caption2).foregroundStyle(.secondary)
-                    }
-                }
-                .padding(.horizontal, 12)
-                .padding(.vertical, 7)
-                .glassEffect(.regular.interactive(), in: .capsule)
+            if showsPill {
+                pill
             }
-            .buttonStyle(.plain)
-            .accessibilityHint("通信状況の詳細を表示")
 
             if showStats {
                 StatsView(session: session)
@@ -213,38 +289,42 @@ struct StatusOverlay: View {
         }
         .padding(.horizontal, 12)
         .animation(.easeOut(duration: 0.2), value: session.notices)
+        .onChange(of: showStats) {
+            if showStats { dismissed.removeAll() }
+        }
+    }
+
+    private var pill: some View {
+        Button {
+            withAnimation { showStats.toggle() }
+        } label: {
+            HStack(spacing: 6) {
+                Circle().fill(session.indicatorColor).frame(width: 8, height: 8)
+                Text(session.host.name).font(.caption.weight(.semibold)).lineLimit(1)
+                Text(session.statusLabel).font(.caption).foregroundStyle(.secondary)
+                if hiddenWarningCount > 0 {
+                    Label("\(hiddenWarningCount)", systemImage: "exclamationmark.triangle.fill")
+                        .font(.caption2)
+                        .foregroundStyle(.yellow)
+                        .accessibilityLabel("非表示の警告 \(hiddenWarningCount)件")
+                }
+                if mode == .pad {
+                    Image(systemName: "hand.point.up.left.fill").font(.caption2).foregroundStyle(Color.accentColor)
+                }
+                if session.audioEnabled {
+                    Image(systemName: "speaker.wave.2.fill").font(.caption2).foregroundStyle(.secondary)
+                }
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 7)
+            .glassEffect(.regular.interactive(), in: .capsule)
+        }
+        .buttonStyle(.plain)
+        .accessibilityHint("通信状況の詳細を表示")
     }
 
     private var hiddenWarningCount: Int {
         banners.filter { dismissed.contains($0.message) }.count
-    }
-
-    private var dotColor: Color {
-        guard session.isConnected else { return .orange }
-        switch session.stats.quality {
-        case .good: return .green
-        case .fair: return .yellow
-        case .poor: return .red
-        case .unknown: return .green
-        }
-    }
-
-    private var statusText: String {
-        switch session.phase {
-        case .connecting: return "接続中…"
-        case .connected:
-            let label: String = switch session.stats.quality {
-            case .good, .unknown: "良好"
-            case .fair: "普通"
-            case .poor: "不安定"
-            }
-            if let rtt = session.stats.rttMilliseconds { return "\(label) \(rtt)ms" }
-            return label
-        case .reconnecting: return "再接続中…"
-        case .suspended: return "一時停止"
-        case .failed: return "切断"
-        case .ended: return "切断"
-        }
     }
 
     private struct Banner {
