@@ -150,6 +150,24 @@ enum ClientPrefs {
         d.set(preset.rawValue, forKey: network == .cellular ? Key.qualityCellular : Key.qualityWiFi)
     }
 
+    /// 接続中に使う Mac の解像度（Mac ごと。nil なら元のまま）
+    static func resolution(for hostID: UUID) -> DisplayResolution? {
+        guard let parts = d.string(forKey: resolutionKey(hostID))?.split(separator: "x"), parts.count == 2,
+              let width = Int(parts[0]), let height = Int(parts[1])
+        else { return nil }
+        return DisplayResolution(width: width, height: height)
+    }
+
+    static func setResolution(_ resolution: DisplayResolution?, for hostID: UUID) {
+        if let resolution {
+            d.set("\(resolution.width)x\(resolution.height)", forKey: resolutionKey(hostID))
+        } else {
+            d.removeObject(forKey: resolutionKey(hostID))
+        }
+    }
+
+    private static func resolutionKey(_ hostID: UUID) -> String { "resolution.\(hostID.uuidString)" }
+
     static var shortcutIDs: [String] {
         (d.string(forKey: Key.shortcutIDs) ?? "").split(separator: ",").map(String.init)
     }

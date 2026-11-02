@@ -73,6 +73,8 @@ public enum SystemAction: String, Codable, CaseIterable, Sendable {
     case spaceLeft
     case spaceRight
     case lockScreen
+    /// 前面のウインドウを表示中ディスプレイの画面いっぱい（メニューバーと Dock を除く）に広げる
+    case maximizeWindow
 
     public var displayName: String {
         switch self {
@@ -83,6 +85,7 @@ public enum SystemAction: String, Codable, CaseIterable, Sendable {
         case .spaceLeft: "左の操作スペースへ"
         case .spaceRight: "右の操作スペースへ"
         case .lockScreen: "Macをロック"
+        case .maximizeWindow: "ウインドウを最大化"
         }
     }
 }
@@ -216,8 +219,12 @@ public struct HostStatus: Codable, Equatable, Sendable {
     public var clipboardAllowed: Bool
     public var unlockAllowed: Bool
     public var warnings: [HostWarning]
+    /// 対応している追加機能（HostFeature の rawValue。古い Mac 側アプリでは nil）
+    public var features: [String]?
+    /// 接続中だけ下げられる解像度（表示中ディスプレイについて。古い Mac 側アプリでは nil）
+    public var resolution: ResolutionChoice?
 
-    public init(hostName: String, osVersion: String, screenRecordingGranted: Bool, accessibilityGranted: Bool, screenLocked: Bool, displayAsleep: Bool, displays: [DisplayInfo], activeDisplayID: UInt32?, clipboardAllowed: Bool, unlockAllowed: Bool, warnings: [HostWarning]) {
+    public init(hostName: String, osVersion: String, screenRecordingGranted: Bool, accessibilityGranted: Bool, screenLocked: Bool, displayAsleep: Bool, displays: [DisplayInfo], activeDisplayID: UInt32?, clipboardAllowed: Bool, unlockAllowed: Bool, warnings: [HostWarning], features: [String]? = nil, resolution: ResolutionChoice? = nil) {
         self.hostName = hostName
         self.osVersion = osVersion
         self.screenRecordingGranted = screenRecordingGranted
@@ -229,7 +236,20 @@ public struct HostStatus: Codable, Equatable, Sendable {
         self.clipboardAllowed = clipboardAllowed
         self.unlockAllowed = unlockAllowed
         self.warnings = warnings
+        self.features = features
+        self.resolution = resolution
     }
+
+    public func supports(_ feature: HostFeature) -> Bool {
+        features?.contains(feature.rawValue) ?? false
+    }
+}
+
+/// 後から追加した機能。古い Mac 側アプリは知らないメッセージを受け取ると通信を切るため、
+/// iPhone 側は HostStatus.features で対応を確かめてから送る。
+public enum HostFeature: String, CaseIterable, Sendable {
+    case maximizeWindow
+    case displayResolution
 }
 
 public struct VideoConfig: Codable, Equatable, Sendable {

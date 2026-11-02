@@ -35,6 +35,13 @@ final class CodecTests: XCTestCase {
             displays: [DisplayInfo(id: 1, name: "Studio Display", width: 2560, height: 1440, scale: 2, isMain: true)],
             activeDisplayID: 1, clipboardAllowed: true, unlockAllowed: true, warnings: [.spacesShortcutDisabled]
         )
+        var newerStatus = status
+        newerStatus.features = HostFeature.allCases.map(\.rawValue)
+        newerStatus.resolution = ResolutionChoice(
+            original: DisplayResolution(width: 1920, height: 1080),
+            options: [DisplayResolution(width: 1600, height: 900), DisplayResolution(width: 1280, height: 720)],
+            current: DisplayResolution(width: 1280, height: 720)
+        )
         let messages: [WireMessage] = [
             .pointerMove(dx: 1.25, dy: -3.5),
             .pointerAbsolute(x: 0.5, y: 0.25),
@@ -59,11 +66,29 @@ final class CodecTests: XCTestCase {
             .control(.bye(.userDisconnect)),
             .control(.unlock(password: "p@ss")),
             .control(.releaseAll),
+            .control(.systemAction(.maximizeWindow)),
+            .control(.setResolution(DisplayResolution(width: 1280, height: 720))),
+            .control(.setResolution(nil)),
+            .control(.hostStatus(newerStatus)),
         ]
         for message in messages {
             let decoded = try WireMessage.decode(try message.encode())
             XCTAssertEqual(decoded, message)
         }
+    }
+
+    /// 追加機能を知らない古い Mac 側アプリの状態も読める（その場合は追加機能を使わない）
+    func testHostStatusFromOlderHostDecodes() throws {
+        let json = """
+        {"hostName":"Mac mini","osVersion":"26.1","screenRecordingGranted":true,"accessibilityGranted":true,
+         "screenLocked":false,"displayAsleep":false,"displays":[],"activeDisplayID":1,
+         "clipboardAllowed":false,"unlockAllowed":true,"warnings":[]}
+        """
+        let status = try JSONDecoder().decode(HostStatus.self, from: Data(json.utf8))
+        XCTAssertNil(status.features)
+        XCTAssertNil(status.resolution)
+        XCTAssertFalse(status.supports(.maximizeWindow))
+        XCTAssertFalse(status.supports(.displayResolution))
     }
 
     func testUnknownTypeIsRejected() {

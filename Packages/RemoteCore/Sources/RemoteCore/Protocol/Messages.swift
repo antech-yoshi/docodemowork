@@ -18,6 +18,8 @@ public enum ControlMessage: Codable, Equatable, Sendable {
     /// ロック画面にパスワードを入力して解除を試みる（端末側で生体認証済みのときのみ送る）
     case unlock(password: String)
     case wakeDisplay
+    /// 接続中だけ表示中ディスプレイの解像度を切り替える（nil で元に戻す）
+    case setResolution(DisplayResolution?)
 
     // Mac → iPhone
     case hostStatus(HostStatus)

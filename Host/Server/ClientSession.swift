@@ -20,6 +20,7 @@ final class ClientSession: StreamSink, @unchecked Sendable {
     private var rttSeconds: Double?
     private var watchdog: DispatchSourceTimer?
     private var lastCursorSent: CFTimeInterval = 0
+    private var _endReason: ByeReason?
 
     /// 制御メッセージ（メインスレッドで呼ばれる）
     var onControl: ((ClientSession, ControlMessage) -> Void)?
@@ -45,6 +46,20 @@ final class ClientSession: StreamSink, @unchecked Sendable {
     }
 
     var bytesSent: UInt64 { transport.totalBytesSent }
+
+    /// 切断の理由（iPhone から届いたもの、またはこちらから閉じたときのもの）。通信が途切れただけなら nil。
+    var endReason: ByeReason? {
+        lock.lock()
+        defer { lock.unlock() }
+        return _endReason
+    }
+
+    private func recordEndReason(_ reason: ByeReason?) {
+        guard let reason else { return }
+        lock.lock()
+        if _endReason == nil { _endReason = reason }
+        lock.unlock()
+    }
 
     func start() {
         transport.onMessage = { [weak self] message in self?.receive(message) }
@@ -78,6 +93,7 @@ final class ClientSession: StreamSink, @unchecked Sendable {
     }
 
     func close(reason: ByeReason?) {
+        recordEndReason(reason)
         watchdog?.cancel()
         transport.close(reason: reason)
     }
@@ -114,7 +130,8 @@ final class ClientSession: StreamSink, @unchecked Sendable {
             lock.unlock()
         case let .control(control):
             switch control {
-            case .bye:
+            case let .bye(reason):
+                recordEndReason(reason)
                 transport.close(reason: nil)
             case .text, .keyCombo, .systemAction, .scrollFling, .releaseAll:
                 // 入力系はメインスレッドを経由せずに直接流す（遅延を増やさない）

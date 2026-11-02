@@ -171,6 +171,8 @@ final class RemoteSession: ObservableObject {
     @Published private(set) var quality: QualityPreset = .standard
     @Published private(set) var audioEnabled = false
     @Published private(set) var notices: [SessionNotice] = []
+    /// 接続中に使う Mac の解像度（nil なら元のまま）。次の接続でも使う。
+    @Published private(set) var preferredResolution: DisplayResolution?
 
     let host: SavedHost
     let renderer = VideoRenderer()
@@ -195,6 +197,8 @@ final class RemoteSession: ObservableObject {
     private var timer: Timer?
     private var pingSequence: UInt32 = 0
     private var lastSample: (bytes: UInt64, frames: UInt64, time: CFTimeInterval)?
+    /// この接続で解像度を伝えたディスプレイ（表示するディスプレイが変わったら伝え直す）
+    private var resolutionSentFor: UInt32?
 
     init(host: SavedHost, identity: DeviceIdentity, deviceName: String, deviceModel: String) {
         self.host = host
@@ -204,6 +208,7 @@ final class RemoteSession: ObservableObject {
         network = monitor.current
         quality = ClientPrefs.quality(for: network)
         audioEnabled = ClientPrefs.audioEnabled
+        preferredResolution = ClientPrefs.resolution(for: host.id)
 
         let linkBox = linkBox
         renderer.onNeedKeyframe = { @Sendable in linkBox.link?.send(.control(.requestKeyframe)) }
@@ -339,6 +344,7 @@ final class RemoteSession: ObservableObject {
         byeReason = nil
         lastFailure = nil
         lastSample = nil
+        resolutionSentFor = nil
         newLink.start()
         everConnected = true
         phase = .connected
@@ -394,6 +400,7 @@ final class RemoteSession: ObservableObject {
         switch control {
         case let .hostStatus(status):
             hostStatus = status
+            sendPreferredResolution(status)
         case let .clipboardContent(text):
             UIPasteboard.general.string = text
             post(Notice(.success, "Macのクリップボードを取り込みました（\(text.count)文字）。"))
@@ -459,6 +466,23 @@ final class RemoteSession: ObservableObject {
 
     private func sendStreamSettings() {
         send(.streamSettings(StreamSettings(preset: quality, audioEnabled: audioEnabled)))
+    }
+
+    func setResolution(_ resolution: DisplayResolution?) {
+        preferredResolution = resolution
+        ClientPrefs.setResolution(resolution, for: host.id)
+        guard hostStatus?.supports(.displayResolution) == true else { return }
+        send(.setResolution(resolution))
+    }
+
+    /// 接続した直後と表示するディスプレイが変わったときに、選んでおいた解像度を Mac に伝える。
+    /// 元のままでも伝える（前の接続で下げたままになっている解像度を、Mac がすぐ元に戻せるように）。
+    private func sendPreferredResolution(_ status: HostStatus) {
+        guard status.supports(.displayResolution), let choice = status.resolution,
+              let displayID = status.activeDisplayID, displayID != resolutionSentFor
+        else { return }
+        resolutionSentFor = displayID
+        send(.setResolution(preferredResolution.flatMap { choice.options.contains($0) ? $0 : nil }))
     }
 
     // MARK: - お知らせ

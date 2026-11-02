@@ -56,6 +56,7 @@ final class HostController: ObservableObject {
     private let unlockLimiter = UnlockLimiter()
     private let server = HostServer()
     private let power = PowerManager()
+    private let resolutions = ResolutionManager()
 
     private var session: ClientSession? {
         didSet { setSessionRef(session) }
@@ -145,6 +146,7 @@ final class HostController: ObservableObject {
         session?.close(reason: .hostShutdown)
         server.stopAll()
         streamer.stop()
+        resolutions.restore()
         injector.releaseAll()
         power.setPreventSystemSleep(false)
         power.setSessionActive(false)
@@ -218,8 +220,9 @@ final class HostController: ObservableObject {
     }
 
     private func makeHostStatus() -> HostStatus {
+        let testSize = resolutions.testPatternSize
         let displays = HostSettings.testPattern
-            ? [DisplayInfo(id: CGMainDisplayID(), name: "テスト映像", width: 1920, height: 1080, scale: 1, isMain: true)]
+            ? [DisplayInfo(id: CGMainDisplayID(), name: "テスト映像", width: testSize.width, height: testSize.height, scale: 1, isMain: true)]
             : DisplayCatalog.activeDisplays()
         var warnings: [HostWarning] = []
         if !spacesShortcutsEnabled { warnings.append(.spacesShortcutDisabled) }
@@ -240,7 +243,9 @@ final class HostController: ObservableObject {
             activeDisplayID: streamer.activeDisplayID,
             clipboardAllowed: HostSettings.clipboardAllowed,
             unlockAllowed: HostSettings.unlockAllowed,
-            warnings: warnings
+            warnings: warnings,
+            features: HostFeature.allCases.map(\.rawValue),
+            resolution: resolutions.choice(for: streamer.activeDisplayID)
         )
     }
 
@@ -434,6 +439,15 @@ final class HostController: ObservableObject {
         }
         activeSession = nil
         log("「\(closed.deviceName)」との接続が終了しました")
+        // アプリの切り替えや電波の途切れで切れただけなら、再接続を待ってから元に戻す
+        if let reason = closed.endReason, reason != .idleTimeout {
+            restoreResolution()
+        } else {
+            resolutions.scheduleRestore(after: 60) { [weak self] in
+                self?.resolutionDidChange()
+                self?.log("Macの解像度を元に戻しました")
+            }
+        }
     }
 
     private func handleControl(_ control: ControlMessage, from source: ClientSession) {
@@ -448,6 +462,10 @@ final class HostController: ObservableObject {
                 streamer.start(settings: settings, displayID: nil)
             }
         case let .selectDisplay(id):
+            // 解像度を切り替えていたディスプレイから離れるときは元に戻す
+            if let changed = resolutions.changedDisplayID, changed != id, resolutions.restore() {
+                log("Macの解像度を元に戻しました")
+            }
             streamer.select(displayID: id)
             lastSentStatus = nil
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in self?.refreshStatus() }
@@ -472,8 +490,42 @@ final class HostController: ObservableObject {
         case .wakeDisplay:
             PowerManager.wakeDisplay()
             DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in self?.refreshStatus() }
+        case let .setResolution(resolution):
+            changeResolution(to: resolution, for: source)
         default:
             break
+        }
+    }
+
+    // MARK: - 解像度（接続中だけ下げる）
+
+    private func changeResolution(to target: DisplayResolution?, for source: ClientSession) {
+        do {
+            guard try resolutions.change(to: target, displayID: streamer.activeDisplayID) else { return }
+        } catch {
+            source.send(.control(.notice(Notice(.warning, "Macの解像度を切り替えられませんでした。"))))
+            log("Macの解像度を切り替えられませんでした（\(error)）", warning: true)
+            return
+        }
+        resolutionDidChange()
+        log(target.map { "接続中のため、Macの解像度を\($0.label)に切り替えました" } ?? "Macの解像度を元に戻しました")
+    }
+
+    private func restoreResolution() {
+        guard resolutions.restore() else { return }
+        resolutionDidChange()
+        log("Macの解像度を元に戻しました")
+    }
+
+    /// 解像度が変わったら、新しい大きさで画面を取り込み直す
+    private func resolutionDidChange() {
+        if HostSettings.testPattern { streamer.setTestPatternSize(resolutions.testPatternSize) }
+        // 切り替えた直後は画面収録側のディスプレイ情報が古いことがあるので、少し待ってから取り込み直す
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
+            guard let self else { return }
+            streamer.restartForDisplayChange()
+            lastSentStatus = nil
+            refreshStatus()
         }
     }
 

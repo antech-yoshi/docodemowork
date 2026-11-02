@@ -1,7 +1,7 @@
 import RemoteCore
 import SwiftUI
 
-/// 「メニュー」：画質・音声・Mac のロック・クリップボード・通信状況・切断（Mac の操作は「アクション」にまとめる）
+/// 「メニュー」：画質・音声・解像度・Mac のロック・通信状況・切断（Mac の操作とクリップボードは「アクション」にまとめる）
 struct SessionMenuSheet: View {
     @ObservedObject var session: RemoteSession
     @Binding var fullscreen: Bool
@@ -50,6 +50,8 @@ struct SessionMenuSheet: View {
                     }
                 }
 
+                resolutionSection
+
                 Section("Macのロック") {
                     Button {
                         system(.lockScreen)
@@ -62,32 +64,6 @@ struct SessionMenuSheet: View {
                         }
                     }
                 }
-
-                Section {
-                    Button {
-                        guard let text = UIPasteboard.general.string, !text.isEmpty else {
-                            session.post(Notice(.info, "iPhoneのクリップボードに文字がありません。"))
-                            return
-                        }
-                        session.send(.clipboardPush(text))
-                        dismiss()
-                    } label: {
-                        Label("iPhoneのクリップボードをMacへ送る", systemImage: "arrow.up.doc.on.clipboard")
-                    }
-                    Button {
-                        session.send(.clipboardPull)
-                        dismiss()
-                    } label: {
-                        Label("Macのクリップボードを取り込む", systemImage: "arrow.down.doc")
-                    }
-                } header: {
-                    Text("クリップボード")
-                } footer: {
-                    if session.hostStatus?.clipboardAllowed == false {
-                        Text("Mac側の設定（セキュリティ）で「クリップボードの送受信を許可する」をオンにすると使えます。")
-                    }
-                }
-                .disabled(session.hostStatus?.clipboardAllowed == false)
 
                 Section("通信状況") {
                     StatsView(session: session)
@@ -114,6 +90,40 @@ struct SessionMenuSheet: View {
                 }
             }
         }
+    }
+
+    /// 接続中だけ Mac の解像度を下げて、iPhone で文字を大きく見せる（試験的）
+    @ViewBuilder
+    private var resolutionSection: some View {
+        if let status = session.hostStatus {
+            Section {
+                if status.supports(.displayResolution), let choice = status.resolution {
+                    if choice.options.isEmpty {
+                        Text("このディスプレイ（\(choice.original.label)）では、これより下げられる解像度がありません。")
+                            .foregroundStyle(.secondary)
+                    } else {
+                        Picker(selection: Binding(get: { selectedResolution(in: choice) }, set: { session.setResolution($0) })) {
+                            Text("元のまま（\(choice.original.label)）").tag(DisplayResolution?.none)
+                            ForEach(choice.options, id: \.self) { option in
+                                Text(option.label).tag(DisplayResolution?.some(option))
+                            }
+                        } label: {
+                            Label("Macの解像度", systemImage: "textformat.size")
+                        }
+                    }
+                } else {
+                    Text("Mac側のアプリを新しくすると選べます。").foregroundStyle(.secondary)
+                }
+            } header: {
+                Text("文字の大きさ（試験的）")
+            } footer: {
+                Text("接続中だけMacの解像度を下げて、文字を大きく映します。次の接続でも同じ解像度にし、切断すると元に戻します（一時的に切れたときは1分後）。Macのウインドウの位置や大きさが変わることがあります。")
+            }
+        }
+    }
+
+    private func selectedResolution(in choice: ResolutionChoice) -> DisplayResolution? {
+        session.preferredResolution.flatMap { choice.options.contains($0) ? $0 : nil }
     }
 
     private func system(_ action: SystemAction) {

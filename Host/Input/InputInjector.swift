@@ -406,6 +406,12 @@ final class InputInjector: @unchecked Sendable {
             pressHotKey(.moveRightSpace, name: "右の操作スペースに移動", onNotice: onNotice)
         case .lockScreen:
             press(KeyCombo(keyCode: MacKey.q, modifiers: [.control, .command]))
+        case .maximizeWindow:
+            do {
+                try WindowArranger.maximizeFrontWindow(on: displayIDProvider() ?? CGMainDisplayID())
+            } catch {
+                onNotice(Notice(.warning, (error as? WindowArranger.Failure)?.message ?? "ウインドウを最大化できませんでした。"))
+            }
         }
     }
 

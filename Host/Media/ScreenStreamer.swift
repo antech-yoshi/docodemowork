@@ -59,6 +59,7 @@ final class ScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @uncheck
     private var adaptTimer: DispatchSourceTimer?
     private var generation = 0
     private var wantsRunning = false
+    private var testPatternSize = DisplayResolution(width: 1920, height: 1080)
 
     // audioQueue 上でのみ触る
     private var audioEncoder: AudioEncoder?
@@ -128,6 +129,18 @@ final class ScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @uncheck
             self.displayID = displayID
             if wantsRunning { restartLocked() }
         }
+    }
+
+    /// 解像度が変わったとき（新しい大きさで取り込み直す）
+    func restartForDisplayChange() {
+        queue.async { [self] in
+            if wantsRunning { restartLocked() }
+        }
+    }
+
+    /// テスト映像の大きさ（解像度の切り替えを再現する）
+    func setTestPatternSize(_ size: DisplayResolution) {
+        queue.async { [self] in testPatternSize = size }
     }
 
     /// 新しい接続先に切り替わったとき（未確認数を捨ててキーフレームから送り直す）
@@ -281,7 +294,7 @@ final class ScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @uncheck
     }
 
     private func startTestPatternLocked() {
-        let size = Self.captureSize(width: 1920, height: 1080, scale: 1, maxLongEdge: settings.effectiveMaxLongEdge)
+        let size = Self.captureSize(width: testPatternSize.width, height: testPatternSize.height, scale: 1, maxLongEdge: settings.effectiveMaxLongEdge)
         let pattern = TestPatternSource(width: size.width, height: size.height)
         testPattern = pattern
         makeEncoderLocked(width: size.width, height: size.height)
