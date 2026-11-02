@@ -21,7 +21,7 @@ docodemowork/
 | --- | --- |
 | iPhone | iPhone 17（iOS 26 以降） |
 | Mac | 自宅の Mac mini（macOS 14 以降）。ディスプレイ（または HDMI ダミープラグ）が接続されていること |
-| Tailscale | iPhone と Mac mini の両方で同じアカウントにログインし、接続しておく |
+| Tailscale | iPhone と Mac mini の両方で同じアカウントにログインし、接続しておく（組織の tailnet で新しい端末の承認が必要な場合は、管理画面 login.tailscale.com の Machines で承認する） |
 | ビルド環境 | Xcode 26 以降、XcodeGen（`brew install xcodegen`）、Apple Developer チーム `7SFA9GGVFK` の開発用証明書 |
 
 ## セットアップ
@@ -50,7 +50,7 @@ docodemowork/
 
 初回起動時に「ようこそ」画面が出ます。上から順に設定します（メニューバーのアイコンからいつでも確認できます）。
 
-1. **Tailscale に接続**（接続中なら Tailscale のアドレスで待ち受けを始めます）
+1. **Tailscale に接続**（接続中なら Tailscale のアドレスで待ち受けを始めます）。Tailscale の「Allow Incoming Connections」がオフ（Shields Up）だと iPhone から一切つながらないので、メニューに警告が出たらオンにしてください（ターミナルなら `tailscale set --shields-up=false`）
 2. **画面収録を許可**：システム設定でオンにし、再起動を求められたら従う
 3. **アクセシビリティを許可**：iPhone からマウス・キーボードを操作するために必要
 4. **ログイン時に起動**：Mac を再起動しても待ち受けを続ける
@@ -182,4 +182,5 @@ open -n /tmp/DocodemoWorkHost.app --args -testPattern YES -allowLoopback YES -au
 ```
 
 - シミュレータからは `docodemowork://pair?name=Test&addr=127.0.0.1&port=47800&code=123456` を開くとペアリング画面になります。
+- インストール済みの Mac アプリと同じ Mac で並べて試すときは、さらに `-loopbackOnly YES -isolatedData YES` を付けます（127.0.0.1 だけで待ち受け、登録端末も本番とは別の場所に保存するので、本番のペアリング情報に触れません）。
 - 実接続の結合テスト：`DCDW_LIVE_HOST=127.0.0.1 DCDW_LIVE_CODE=123456 swift test --filter LiveHostTests`

@@ -15,11 +15,14 @@ struct OnboardingView: View {
                     .foregroundStyle(.secondary)
             }
 
-            StepRow(number: 1, title: "Tailscaleに接続する", done: controller.tailscale.isConnected,
+            StepRow(number: 1, title: "Tailscaleに接続する", done: controller.tailscale.isConnected && !controller.tailscaleShieldsUp,
                     detail: controller.tailscale.isConnected
                         ? "接続中: \(controller.tailscale.connectAddresses.joined(separator: " / "))"
                         : "このMacとiPhoneの両方で、同じアカウントでTailscaleにログインしてください。") {
                 EmptyView()
+            }
+            if controller.tailscaleShieldsUp {
+                ShieldsUpWarning()
             }
             StepRow(number: 2, title: "画面収録を許可する", done: controller.screenRecordingGranted,
                     detail: "システム設定で「DocodemoWork Host」をオンにします。許可後にアプリの再起動を求められたら従ってください。") {

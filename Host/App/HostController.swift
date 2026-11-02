@@ -28,6 +28,8 @@ final class HostController: ObservableObject {
     @Published private(set) var listening: [HostServer.Endpoint] = []
     @Published private(set) var listenerErrors: [String] = []
     @Published private(set) var tailscale = TailscaleSnapshot(addresses: [], dnsName: nil)
+    /// Tailscale で受信接続を拒否する設定（Shields Up）がオンか
+    @Published private(set) var tailscaleShieldsUp = false
     @Published private(set) var screenRecordingGranted = false
     @Published private(set) var accessibilityGranted = false
     @Published private(set) var screenLocked = false
@@ -64,6 +66,7 @@ final class HostController: ObservableObject {
     private var streaming = false
     private var lastSentStatus: HostStatus?
     private var statusTimer: Timer?
+    private var tailscalePrefsTimer: Timer?
     private var pathMonitor: NWPathMonitor?
     private var lockObservers: [NSObjectProtocol] = []
     private var started = false
@@ -115,6 +118,11 @@ final class HostController: ObservableObject {
         settingsChanged()
         statusTimer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in
             Task { @MainActor in self?.refreshStatus() }
+        }
+        // Shields Up はいつでも切り替えられるので定期的に確かめる
+        refreshTailscalePrefs()
+        tailscalePrefsTimer = Timer.scheduledTimer(withTimeInterval: 15, repeats: true) { [weak self] _ in
+            Task { @MainActor in self?.refreshTailscalePrefs() }
         }
         lockObservers = LockMonitor.observe { [weak self] in
             Task { @MainActor in self?.refreshStatus() }
@@ -175,7 +183,7 @@ final class HostController: ObservableObject {
     }
 
     var needsAttention: Bool {
-        listeningEnabled && (!tailscale.isConnected && !HostSettings.allowLoopback || !screenRecordingGranted || !accessibilityGranted)
+        listeningEnabled && (!tailscale.isConnected && !HostSettings.allowLoopback || tailscaleShieldsUp || !screenRecordingGranted || !accessibilityGranted)
     }
 
     var pairingLink: PairingLink? {
@@ -260,6 +268,22 @@ final class HostController: ObservableObject {
                     self?.tailscale.dnsName = name
                 }
             }
+            refreshTailscalePrefs()
+        }
+    }
+
+    private func refreshTailscalePrefs() {
+        guard tailscale.isConnected else {
+            tailscaleShieldsUp = false
+            return
+        }
+        Task { [weak self] in
+            let shieldsUp = await TailscaleInfo.fetchShieldsUp() ?? false
+            guard let self, shieldsUp != tailscaleShieldsUp else { return }
+            tailscaleShieldsUp = shieldsUp
+            if shieldsUp {
+                log("Tailscaleの Shields Up（受信接続の拒否）がオンのため、iPhoneから接続できません", warning: true)
+            }
         }
     }
 
@@ -270,6 +294,10 @@ final class HostController: ObservableObject {
         }
         let port = HostSettings.port
         var endpoints = Set<HostServer.Endpoint>()
+        if HostSettings.loopbackOnly {
+            server.update([.init(address: "127.0.0.1", port: port)])
+            return
+        }
         if HostSettings.allowLAN {
             endpoints.insert(.init(address: nil, port: port))
         } else {
@@ -290,7 +318,7 @@ final class HostController: ObservableObject {
         let remote = framed.remoteAddress ?? ""
         let allowed = HostSettings.allowLAN
             || TailscaleAddress.isTailscale(remote)
-            || (HostSettings.allowLoopback && TailscaleAddress.isLoopback(remote))
+            || ((HostSettings.allowLoopback || HostSettings.loopbackOnly) && TailscaleAddress.isLoopback(remote))
         guard allowed else {
             connection.cancel()
             Task { @MainActor in self.log("Tailscale以外（\(remote)）からの接続を拒否しました", warning: true) }

@@ -94,7 +94,7 @@ struct SessionFailure: Error, Equatable {
     static let unreachable = SessionFailure(
         kind: .unreachable,
         title: "Macに届きません",
-        message: "Macの電源が入っているか、スリープしていないか、MacでTailscaleが接続中かを確認してください。"
+        message: "Macの電源が入っているか、スリープしていないか、MacでTailscaleが接続中かを確認してください。MacのTailscaleで受信接続が拒否（Shields Up）されている場合も届きません。"
     )
     static let refused = SessionFailure(
         kind: .refused,

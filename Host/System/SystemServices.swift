@@ -189,18 +189,34 @@ enum TailscaleInfo {
 
     /// `tailscale status --json` から MagicDNS 名を読む（CLI が無ければ nil）
     static func fetchDNSName() async -> String? {
+        guard let json = await runJSON(["status", "--json"]),
+              let me = json["Self"] as? [String: Any],
+              var name = me["DNSName"] as? String, !name.isEmpty
+        else { return nil }
+        if name.hasSuffix(".") { name.removeLast() }
+        return name
+    }
+
+    /// Tailscale の「Shields Up」（受信接続をすべて拒否）がオンか。読めなければ nil。
+    /// オンだと iPhone からこの Mac に一切つながらない。
+    static func fetchShieldsUp() async -> Bool? {
+        guard let json = await runJSON(["debug", "prefs"]) else { return nil }
+        return json["ShieldsUp"] as? Bool
+    }
+
+    private static func runJSON(_ arguments: [String]) async -> [String: Any]? {
         await withCheckedContinuation { cont in
             DispatchQueue.global(qos: .utility).async {
-                cont.resume(returning: runStatus())
+                cont.resume(returning: run(arguments).flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] })
             }
         }
     }
 
-    private static func runStatus() -> String? {
+    private static func run(_ arguments: [String]) -> Data? {
         for path in cliCandidates where FileManager.default.isExecutableFile(atPath: path) {
             let process = Process()
             process.executableURL = URL(fileURLWithPath: path)
-            process.arguments = ["status", "--json"]
+            process.arguments = arguments
             let pipe = Pipe()
             process.standardOutput = pipe
             process.standardError = Pipe()
@@ -216,12 +232,7 @@ enum TailscaleInfo {
                 continue
             }
             let data = pipe.fileHandleForReading.readDataToEndOfFile()
-            guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-                  let me = json["Self"] as? [String: Any],
-                  var name = me["DNSName"] as? String, !name.isEmpty
-            else { continue }
-            if name.hasSuffix(".") { name.removeLast() }
-            return name
+            if process.terminationStatus == 0, !data.isEmpty { return data }
         }
         return nil
     }

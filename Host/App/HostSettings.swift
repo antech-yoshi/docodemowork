@@ -21,6 +21,8 @@ enum HostSettings {
         static let autoApprovePairing = "autoApprovePairing"
         static let fixedPairingCode = "fixedPairingCode"
         static let keepPairingOpen = "keepPairingOpen"
+        static let loopbackOnly = "loopbackOnly"
+        static let isolatedData = "isolatedData"
     }
 
     enum TextInputMethod: String, CaseIterable, Identifiable {
@@ -76,10 +78,16 @@ enum HostSettings {
     static var fixedPairingCode: String? { defaults.string(forKey: Key.fixedPairingCode) }
     /// 起動時からペアリングを受け付け、登録後も閉じない（自動テスト用）
     static var keepPairingOpen: Bool { defaults.bool(forKey: Key.keepPairingOpen) }
+    /// 127.0.0.1 だけで待ち受ける（本番のアプリと同じ Mac で並べて試すとき）
+    static var loopbackOnly: Bool { defaults.bool(forKey: Key.loopbackOnly) }
+    /// 登録端末を本番とは別の場所に保存する（本番のペアリング情報に触れない）
+    static var isolatedData: Bool { defaults.bool(forKey: Key.isolatedData) }
     #else
     static let testPattern = false
     static let autoApprovePairing = false
     static let fixedPairingCode: String? = nil
     static let keepPairingOpen = false
+    static let loopbackOnly = false
+    static let isolatedData = false
     #endif
 }

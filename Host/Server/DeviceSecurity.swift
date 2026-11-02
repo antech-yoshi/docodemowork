@@ -29,7 +29,7 @@ final class PairedDeviceStore: @unchecked Sendable {
 
     init() {
         let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("DocodemoWorkHost", isDirectory: true)
+            .appendingPathComponent(HostSettings.isolatedData ? "DocodemoWorkHost-Test" : "DocodemoWorkHost", isDirectory: true)
         try? FileManager.default.createDirectory(at: support, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         fileURL = support.appendingPathComponent("paired-devices.json")
         if let data = try? Data(contentsOf: fileURL),

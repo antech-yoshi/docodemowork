@@ -99,6 +99,9 @@ private struct ConnectionInfoSection: View {
                     CopyRow(label: "Tailscale IP", value: address.address)
                 }
                 CopyRow(label: "ポート", value: String(HostSettings.port))
+                if controller.tailscaleShieldsUp {
+                    ShieldsUpWarning()
+                }
             } else {
                 Label("Tailscaleが接続されていません。Tailscaleアプリでログイン・接続してください。", systemImage: "exclamationmark.triangle.fill")
                     .font(.caption)
@@ -189,5 +192,24 @@ struct PermissionRow: View {
                 Button("許可する…", action: request).controlSize(.small)
             }
         }
+    }
+}
+
+/// Tailscale の Shields Up がオンだと、iPhone からの接続がすべて拒否される
+struct ShieldsUpWarning: View {
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Label("Tailscaleで受信接続が拒否されています（Shields Up）。このままではiPhoneから接続できません。", systemImage: "shield.slash.fill")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.red)
+            Text("Tailscaleのメニュー > Settings で「Allow Incoming Connections」をオンにするか、ターミナルで次を実行してください。")
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+            Text("tailscale set --shields-up=false")
+                .font(.system(.caption, design: .monospaced))
+                .textSelection(.enabled)
+        }
+        .padding(8)
+        .background(.red.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
     }
 }
