@@ -2,7 +2,11 @@ import Combine
 import Foundation
 import Network
 import RemoteCore
+#if canImport(UIKit)
 import UIKit
+#else
+import AppKit
+#endif
 
 struct SessionStats: Equatable {
     var rttMilliseconds: Int?
@@ -46,7 +50,13 @@ final class NetworkMonitor: @unchecked Sendable {
     var onChange: ((NetworkKind) -> Void)?
 
     var current: NetworkKind {
-        if wifi.currentPath.status == .satisfied { return .wifi }
+        if wifi.currentPath.status == .satisfied {
+            #if os(macOS)
+            // Mac では iPhone のインターネット共有などのテザリングを従量制の回線として知らせてくる
+            if wifi.currentPath.isExpensive { return .cellular }
+            #endif
+            return .wifi
+        }
         if cellular.currentPath.status == .satisfied { return .cellular }
         if general.currentPath.status == .satisfied { return .other }
         return .offline
@@ -173,6 +183,8 @@ final class RemoteSession: ObservableObject {
     @Published private(set) var notices: [SessionNotice] = []
     /// 接続中に使う Mac の解像度（nil なら元のまま）。次の接続でも使う。
     @Published private(set) var preferredResolution: DisplayResolution?
+    /// ディスプレイをすべて並べて映すか。次の接続でも使う（Mac 側は接続が終わると1枚の表示に戻すため、つなぐたびに頼む）。
+    @Published private(set) var prefersAllDisplays = false
 
     let host: SavedHost
     let renderer = VideoRenderer()
@@ -199,6 +211,8 @@ final class RemoteSession: ObservableObject {
     private var lastSample: (bytes: UInt64, frames: UInt64, time: CFTimeInterval)?
     /// この接続で解像度を伝えたディスプレイ（表示するディスプレイが変わったら伝え直す）
     private var resolutionSentFor: UInt32?
+    /// この接続で、並べて映すよう頼んだか
+    private var allDisplaysRequested = false
 
     init(host: SavedHost, identity: DeviceIdentity, deviceName: String, deviceModel: String) {
         self.host = host
@@ -209,6 +223,7 @@ final class RemoteSession: ObservableObject {
         quality = ClientPrefs.quality(for: network)
         audioEnabled = ClientPrefs.audioEnabled
         preferredResolution = ClientPrefs.resolution(for: host.id)
+        prefersAllDisplays = ClientPrefs.showsAllDisplays(for: host.id)
 
         let linkBox = linkBox
         renderer.onNeedKeyframe = { @Sendable in linkBox.link?.send(.control(.requestKeyframe)) }
@@ -345,6 +360,7 @@ final class RemoteSession: ObservableObject {
         lastFailure = nil
         lastSample = nil
         resolutionSentFor = nil
+        allDisplaysRequested = false
         newLink.start()
         everConnected = true
         phase = .connected
@@ -400,10 +416,19 @@ final class RemoteSession: ObservableObject {
         switch control {
         case let .hostStatus(status):
             hostStatus = status
-            sendPreferredResolution(status)
+            // 並べて映すときは解像度を伝えない（Mac 側が元に戻す）
+            if !requestAllDisplaysIfPreferred(status) {
+                sendPreferredResolution(status)
+            }
         case let .clipboardContent(text):
+            #if os(macOS)
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(text, forType: .string)
+            post(Notice(.success, "接続先のクリップボードを取り込みました（\(text.count)文字）。"))
+            #else
             UIPasteboard.general.string = text
             post(Notice(.success, "Macのクリップボードを取り込みました（\(text.count)文字）。"))
+            #endif
         case let .notice(notice):
             post(notice)
         case let .bye(reason):
@@ -473,6 +498,37 @@ final class RemoteSession: ObservableObject {
         ClientPrefs.setResolution(resolution, for: host.id)
         guard hostStatus?.supports(.displayResolution) == true else { return }
         send(.setResolution(resolution))
+    }
+
+    /// 1枚のディスプレイを映す（並べる表示をやめる）
+    func selectDisplay(_ displayID: UInt32) {
+        setPrefersAllDisplays(false)
+        send(.selectDisplay(displayID))
+    }
+
+    /// すべてのディスプレイを Mac の配置どおりに並べて映す
+    func selectAllDisplays() {
+        setPrefersAllDisplays(true)
+        allDisplaysRequested = true
+        send(.selectAllDisplays)
+    }
+
+    private func setPrefersAllDisplays(_ value: Bool) {
+        guard prefersAllDisplays != value else { return }
+        prefersAllDisplays = value
+        ClientPrefs.setShowsAllDisplays(value, for: host.id)
+        // 並べる表示のあいだ Mac は解像度を元に戻すので、1枚に戻ったら選んでおいた解像度を伝え直す
+        resolutionSentFor = nil
+    }
+
+    /// 並べて映すのを選んでいれば、接続した直後に Mac へ頼む。並べて映す（頼んだ）ときは true。
+    private func requestAllDisplaysIfPreferred(_ status: HostStatus) -> Bool {
+        guard prefersAllDisplays, status.supports(.allDisplays), status.displays.count > 1 else { return false }
+        if status.showsAllDisplays != true, !allDisplaysRequested {
+            allDisplaysRequested = true
+            send(.selectAllDisplays)
+        }
+        return true
     }
 
     /// 接続した直後と表示するディスプレイが変わったときに、選んでおいた解像度を Mac に伝える。

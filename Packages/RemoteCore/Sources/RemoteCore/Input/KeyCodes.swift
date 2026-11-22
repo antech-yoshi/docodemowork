@@ -144,6 +144,25 @@ public enum MacKey {
         }
     }
 
+    /// Mac の修飾キーの変化（flagsChanged）で、そのキーがいま押されているか。
+    /// 左右どちらのキーかを示すビット（NX_DEVICE*KEYMASK）で判定するので、反対側を押したままでも正しく分かる。
+    /// 押下状態を持たない Caps Lock・fn と、修飾キー以外では nil。
+    public static func isModifierKeyDown(_ code: UInt16, eventFlags: UInt) -> Bool? {
+        let bit: UInt
+        switch code {
+        case control: bit = 0x0001
+        case shift: bit = 0x0002
+        case rightShift: bit = 0x0004
+        case command: bit = 0x0008
+        case rightCommand: bit = 0x0010
+        case option: bit = 0x0020
+        case rightOption: bit = 0x0040
+        case rightControl: bit = 0x2000
+        default: return nil
+        }
+        return eventFlags & bit != 0
+    }
+
     /// USB HID（キーボードページ）の使用番号 → macOS 仮想キーコード。
     /// iPhone に接続した Bluetooth キーボードの `UIKey.keyCode` をそのまま渡せる。
     public static func fromHIDUsage(_ usage: Int) -> UInt16? {

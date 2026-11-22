@@ -223,8 +223,10 @@ public struct HostStatus: Codable, Equatable, Sendable {
     public var features: [String]?
     /// 接続中だけ下げられる解像度（表示中ディスプレイについて。古い Mac 側アプリでは nil）
     public var resolution: ResolutionChoice?
+    /// ディスプレイをすべて並べて映しているか（古い Mac 側アプリでは nil）
+    public var showsAllDisplays: Bool?
 
-    public init(hostName: String, osVersion: String, screenRecordingGranted: Bool, accessibilityGranted: Bool, screenLocked: Bool, displayAsleep: Bool, displays: [DisplayInfo], activeDisplayID: UInt32?, clipboardAllowed: Bool, unlockAllowed: Bool, warnings: [HostWarning], features: [String]? = nil, resolution: ResolutionChoice? = nil) {
+    public init(hostName: String, osVersion: String, screenRecordingGranted: Bool, accessibilityGranted: Bool, screenLocked: Bool, displayAsleep: Bool, displays: [DisplayInfo], activeDisplayID: UInt32?, clipboardAllowed: Bool, unlockAllowed: Bool, warnings: [HostWarning], features: [String]? = nil, resolution: ResolutionChoice? = nil, showsAllDisplays: Bool? = nil) {
         self.hostName = hostName
         self.osVersion = osVersion
         self.screenRecordingGranted = screenRecordingGranted
@@ -238,6 +240,7 @@ public struct HostStatus: Codable, Equatable, Sendable {
         self.warnings = warnings
         self.features = features
         self.resolution = resolution
+        self.showsAllDisplays = showsAllDisplays
     }
 
     public func supports(_ feature: HostFeature) -> Bool {
@@ -250,6 +253,8 @@ public struct HostStatus: Codable, Equatable, Sendable {
 public enum HostFeature: String, CaseIterable, Sendable {
     case maximizeWindow
     case displayResolution
+    /// ディスプレイをすべて並べて映す（ControlMessage.selectAllDisplays）
+    case allDisplays
 }
 
 public struct VideoConfig: Codable, Equatable, Sendable {

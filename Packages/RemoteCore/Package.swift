@@ -1,5 +1,5 @@
 // swift-tools-version: 5.10
-// iPhone クライアントと Mac ホストで共有する通信・暗号・入力処理。
+// iPhone 版・Mac 版のクライアントと Mac ホストで共有する通信・暗号・入力処理。
 // プラットフォーム依存の UI / 画面取得 / 入力注入は各アプリ側に置く。
 import PackageDescription
 

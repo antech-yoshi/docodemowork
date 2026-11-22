@@ -42,6 +42,7 @@ final class CodecTests: XCTestCase {
             options: [DisplayResolution(width: 1600, height: 900), DisplayResolution(width: 1280, height: 720)],
             current: DisplayResolution(width: 1280, height: 720)
         )
+        newerStatus.showsAllDisplays = true
         let messages: [WireMessage] = [
             .pointerMove(dx: 1.25, dy: -3.5),
             .pointerAbsolute(x: 0.5, y: 0.25),
@@ -69,6 +70,7 @@ final class CodecTests: XCTestCase {
             .control(.systemAction(.maximizeWindow)),
             .control(.setResolution(DisplayResolution(width: 1280, height: 720))),
             .control(.setResolution(nil)),
+            .control(.selectAllDisplays),
             .control(.hostStatus(newerStatus)),
         ]
         for message in messages {
@@ -87,8 +89,10 @@ final class CodecTests: XCTestCase {
         let status = try JSONDecoder().decode(HostStatus.self, from: Data(json.utf8))
         XCTAssertNil(status.features)
         XCTAssertNil(status.resolution)
+        XCTAssertNil(status.showsAllDisplays)
         XCTAssertFalse(status.supports(.maximizeWindow))
         XCTAssertFalse(status.supports(.displayResolution))
+        XCTAssertFalse(status.supports(.allDisplays))
     }
 
     func testUnknownTypeIsRejected() {
@@ -126,6 +130,22 @@ final class CodecTests: XCTestCase {
         XCTAssertNil(MacKey.fromCharacter("あ"))
         XCTAssertTrue(MacKey.carriesFunctionFlag(MacKey.upArrow))
         XCTAssertEqual(MacKey.modifierFlag(for: MacKey.rightCommand), .command)
+    }
+
+    /// Mac 版の修飾キー判定。値は実機の flagsChanged の modifierFlags（左右のビット + 修飾フラグ + 0x100）。
+    func testModifierKeyStateFromMacEvents() {
+        // 左 ⌘ を押す → 離す
+        XCTAssertEqual(MacKey.isModifierKeyDown(MacKey.command, eventFlags: 0x0010_0108), true)
+        XCTAssertEqual(MacKey.isModifierKeyDown(MacKey.command, eventFlags: 0x0000_0100), false)
+        // 左 Shift を押したまま右 Shift を離す（Shift のフラグは残るが、右は離れている）
+        XCTAssertEqual(MacKey.isModifierKeyDown(MacKey.rightShift, eventFlags: 0x0002_0102), false)
+        XCTAssertEqual(MacKey.isModifierKeyDown(MacKey.shift, eventFlags: 0x0002_0102), true)
+        XCTAssertEqual(MacKey.isModifierKeyDown(MacKey.rightControl, eventFlags: 0x0004_2100), true)
+        XCTAssertEqual(MacKey.isModifierKeyDown(MacKey.rightOption, eventFlags: 0x0008_0140), true)
+        // 押下状態を持たないキーと、修飾キー以外は送らない
+        XCTAssertNil(MacKey.isModifierKeyDown(MacKey.capsLock, eventFlags: 0x0001_0100))
+        XCTAssertNil(MacKey.isModifierKeyDown(MacKey.function, eventFlags: 0x0080_0100))
+        XCTAssertNil(MacKey.isModifierKeyDown(MacKey.a, eventFlags: 0x0010_0108))
     }
 
     func testSecureChannelRejectsTamperingAndReordering() throws {

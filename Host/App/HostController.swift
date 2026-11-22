@@ -106,6 +106,7 @@ final class HostController: ObservableObject {
             self?.refreshStatus()
         }
         injector.displayIDProvider = { @Sendable [streamer] in streamer.activeDisplayID }
+        injector.combinedBoundsProvider = { @Sendable [streamer] in streamer.combinedBounds }
         injector.onCursorMoved = { @Sendable [weak self] point in
             guard let self else { return }
             currentSession()?.sendCursor(point)
@@ -221,9 +222,14 @@ final class HostController: ObservableObject {
 
     private func makeHostStatus() -> HostStatus {
         let testSize = resolutions.testPatternSize
+        // テスト映像モードでは、ディスプレイの切り替えと「両方のディスプレイ」を試せるよう2枚あることにする
         let displays = HostSettings.testPattern
-            ? [DisplayInfo(id: CGMainDisplayID(), name: "テスト映像", width: testSize.width, height: testSize.height, scale: 1, isMain: true)]
+            ? [
+                DisplayInfo(id: CGMainDisplayID(), name: "テスト映像", width: testSize.width, height: testSize.height, scale: 1, isMain: true),
+                DisplayInfo(id: CGMainDisplayID() &+ 1000, name: "テスト映像2", width: testSize.width, height: testSize.height, scale: 1, isMain: false),
+            ]
             : DisplayCatalog.activeDisplays()
+        let showsAll = streamer.showsAllDisplays
         var warnings: [HostWarning] = []
         if !spacesShortcutsEnabled { warnings.append(.spacesShortcutDisabled) }
         if displays.isEmpty { warnings.append(.noDisplay) }
@@ -245,7 +251,9 @@ final class HostController: ObservableObject {
             unlockAllowed: HostSettings.unlockAllowed,
             warnings: warnings,
             features: HostFeature.allCases.map(\.rawValue),
-            resolution: resolutions.choice(for: streamer.activeDisplayID)
+            // 並べて映しているあいだは解像度の切り替えを出さない（どのディスプレイの話か分からなくなるため）
+            resolution: showsAll ? nil : resolutions.choice(for: streamer.activeDisplayID),
+            showsAllDisplays: showsAll
         )
     }
 
@@ -467,6 +475,14 @@ final class HostController: ObservableObject {
                 log("Macの解像度を元に戻しました")
             }
             streamer.select(displayID: id)
+            lastSentStatus = nil
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in self?.refreshStatus() }
+        case .selectAllDisplays:
+            // 解像度を下げていたディスプレイがあれば元に戻してから並べる
+            if resolutions.changedDisplayID != nil, resolutions.restore() {
+                log("Macの解像度を元に戻しました")
+            }
+            streamer.selectAll()
             lastSentStatus = nil
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in self?.refreshStatus() }
         case .requestKeyframe:

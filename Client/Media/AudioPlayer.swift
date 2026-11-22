@@ -100,9 +100,11 @@ final class AudioPlayer: @unchecked Sendable {
     }
 
     private func startEngine() {
+        #if os(iOS)
         let session = AVAudioSession.sharedInstance()
         try? session.setCategory(.playback, mode: .default, options: [])
         try? session.setActive(true)
+        #endif
         let engine = AVAudioEngine()
         let player = AVAudioPlayerNode()
         engine.attach(player)
@@ -120,6 +122,8 @@ final class AudioPlayer: @unchecked Sendable {
         player = nil
         engine = nil
         queuedFrames = 0
+        #if os(iOS)
         try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+        #endif
     }
 }

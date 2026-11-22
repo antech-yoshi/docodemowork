@@ -1,8 +1,8 @@
 import AVFoundation
 import CoreMedia
 import Foundation
+import QuartzCore
 import RemoteCore
-import UIKit
 
 /// 受信した H.264 を AVSampleBufferDisplayLayer に流して表示する（届いたらすぐ表示）。
 /// 設定（SPS/PPS）とフレームは受信順のまま専用キューで処理する。
@@ -23,7 +23,7 @@ final class VideoRenderer: @unchecked Sendable {
 
     init() {
         displayLayer.videoGravity = .resizeAspect
-        displayLayer.backgroundColor = UIColor.black.cgColor
+        displayLayer.backgroundColor = CGColor(gray: 0, alpha: 1)
     }
 
     func configure(_ config: VideoConfig) {

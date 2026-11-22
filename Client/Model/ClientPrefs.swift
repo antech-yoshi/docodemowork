@@ -1,7 +1,10 @@
 import Foundation
 import RemoteCore
+#if os(macOS)
+import SystemConfiguration
+#endif
 
-/// iPhone 側の設定。画面では同じキーの @AppStorage で読み書きする。
+/// 操作する側（iPhone 版・Mac 版）の設定。画面では同じキーの @AppStorage で読み書きする。
 enum ClientPrefs {
     enum Key {
         static let pointerSpeed = "pointerSpeed"
@@ -117,7 +120,7 @@ enum ClientPrefs {
             Key.qualityCellular: QualityPreset.saver.rawValue,
             Key.audioEnabled: false,
             Key.requireBiometrics: false,
-            Key.deviceName: "iPhone",
+            Key.deviceName: defaultDeviceName,
             Key.shortcutIDs: ShortcutCatalog.defaultIDs.joined(separator: ","),
             Key.textSendMode: TextSendMode.immediate.rawValue,
         ])
@@ -132,7 +135,17 @@ enum ClientPrefs {
     static var requireBiometrics: Bool { d.bool(forKey: Key.requireBiometrics) }
     static var deviceName: String {
         let name = d.string(forKey: Key.deviceName)?.trimmingCharacters(in: .whitespaces) ?? ""
-        return name.isEmpty ? "iPhone" : name
+        return name.isEmpty ? defaultDeviceName : name
+    }
+
+    /// Mac 側の「登録済み」一覧に出る名前の初期値
+    private static var defaultDeviceName: String {
+        #if os(macOS)
+        // システム設定の「共有」にあるコンピュータ名
+        (SCDynamicStoreCopyComputerName(nil, nil) as String?) ?? "Mac"
+        #else
+        "iPhone"
+        #endif
     }
     static var fourFingerDownAction: FourFingerDownAction {
         FourFingerDownAction(rawValue: d.string(forKey: Key.fourFingerDownAction) ?? "") ?? .closeMissionControl
@@ -168,6 +181,21 @@ enum ClientPrefs {
 
     private static func resolutionKey(_ hostID: UUID) -> String { "resolution.\(hostID.uuidString)" }
 
+    /// 接続先のディスプレイをすべて並べて映すか（Mac ごと。Mac 版で選ぶ）
+    static func showsAllDisplays(for hostID: UUID) -> Bool {
+        d.bool(forKey: allDisplaysKey(hostID))
+    }
+
+    static func setShowsAllDisplays(_ value: Bool, for hostID: UUID) {
+        if value {
+            d.set(true, forKey: allDisplaysKey(hostID))
+        } else {
+            d.removeObject(forKey: allDisplaysKey(hostID))
+        }
+    }
+
+    private static func allDisplaysKey(_ hostID: UUID) -> String { "allDisplays.\(hostID.uuidString)" }
+
     static var shortcutIDs: [String] {
         (d.string(forKey: Key.shortcutIDs) ?? "").split(separator: ",").map(String.init)
     }
@@ -198,11 +226,18 @@ enum NetworkKind: Equatable {
     var displayName: String {
         switch self {
         case .wifi: "Wi-Fi"
-        case .cellular: "モバイル通信"
+        case .cellular: Self.cellularName
         case .other: "その他の回線"
         case .offline: "オフライン"
         }
     }
+
+    // Mac で .cellular にあたるのは、iPhone のインターネット共有などの従量制の回線
+    #if os(macOS)
+    private static let cellularName = "テザリング"
+    #else
+    private static let cellularName = "モバイル通信"
+    #endif
 }
 
 /// ショートカットバーに並べられるキー

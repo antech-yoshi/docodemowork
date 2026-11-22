@@ -86,55 +86,77 @@ struct SessionFailure: Error, Equatable {
         }
     }
 
+    // Mac 版では、操作する側も Mac なので「接続先の Mac」と呼び分ける
+    #if os(macOS)
+    private static let thisDevice = "このMac"
+    private static let remote = "接続先のMac"
+    #else
+    private static let thisDevice = "iPhone"
+    private static let remote = "Mac"
+    #endif
+
     static let tailscaleOff = SessionFailure(
         kind: .tailscaleOff,
         title: "Tailscaleがつながっていません",
-        message: "iPhoneのTailscaleアプリを開いて接続（VPNをオン）してから、もう一度お試しください。"
+        message: "\(thisDevice)のTailscaleアプリを開いて接続（VPNをオン）してから、もう一度お試しください。"
     )
     static let unreachable = SessionFailure(
         kind: .unreachable,
-        title: "Macに届きません",
-        message: "Macの電源が入っているか、スリープしていないか、MacでTailscaleが接続中かを確認してください。MacのTailscaleで受信接続が拒否（Shields Up）されている場合も届きません。"
+        title: "\(remote)に届きません",
+        message: "\(remote)の電源が入っているか、スリープしていないか、\(remote)でTailscaleが接続中かを確認してください。\(remote)のTailscaleで受信接続が拒否（Shields Up）されている場合も届きません。"
     )
     static let refused = SessionFailure(
         kind: .refused,
-        title: "Macに接続を断られました",
-        message: "Macで「DocodemoWork Host」が起動して受付中か、ポート番号が合っているかを確認してください。"
+        title: "\(remote)に接続を断られました",
+        message: "\(remote)で「DocodemoWork Host」が起動して受付中か、ポート番号が合っているかを確認してください。"
     )
     static let nameResolution = SessionFailure(
         kind: .nameResolution,
-        title: "Macの名前が見つかりません",
+        title: "\(remote)の名前が見つかりません",
         message: "MagicDNS名の綴りを確認するか、接続先をTailscale IP（100.で始まるアドレス）に変えてください。"
     )
     static let timeout = SessionFailure(
         kind: .timeout,
-        title: "Macから応答がありません",
+        title: "\(remote)から応答がありません",
         message: "回線が不安定な可能性があります。少し待ってからもう一度お試しください。"
     )
+    #if os(macOS)
+    static let notPaired = SessionFailure(
+        kind: .notPaired,
+        title: "このMacは接続先に登録されていません",
+        message: "接続先のMacで登録が解除された可能性があります。接続先のメニューバーの DocodemoWork Host から「iPhoneを追加…」を開き、もう一度ペアリングしてください。"
+    )
+    static let hostKeyMismatch = SessionFailure(
+        kind: .hostKeyMismatch,
+        title: "接続先のMacが登録時と違います",
+        message: "接続先のアプリを入れ直した場合は、一覧から削除して登録し直してください。心当たりがない場合は接続しないでください。"
+    )
+    #else
     static let notPaired = SessionFailure(
         kind: .notPaired,
         title: "このiPhoneはMacに登録されていません",
         message: "Mac側で登録が解除された可能性があります。Macのメニューから「iPhoneを追加」を開き、もう一度ペアリングしてください。"
-    )
-    static let expired = SessionFailure(
-        kind: .expired,
-        title: "登録の有効期限が切れています",
-        message: "長期間使われていなかったため無効になりました。Macでもう一度ペアリングしてください。"
     )
     static let hostKeyMismatch = SessionFailure(
         kind: .hostKeyMismatch,
         title: "接続先のMacが登録時と違います",
         message: "Mac側のアプリを入れ直した場合は、このMacを一覧から削除して登録し直してください。心当たりがない場合は接続しないでください。"
     )
+    #endif
+    static let expired = SessionFailure(
+        kind: .expired,
+        title: "登録の有効期限が切れています",
+        message: "長期間使われていなかったため無効になりました。\(remote)でもう一度ペアリングしてください。"
+    )
     static let versionMismatch = SessionFailure(
         kind: .versionMismatch,
         title: "アプリのバージョンが合いません",
-        message: "iPhoneとMacのアプリを同じバージョンに更新してください。"
+        message: "\(thisDevice)と\(remote)のアプリを同じバージョンに更新してください。"
     )
     static let rateLimited = SessionFailure(
         kind: .rateLimited,
         title: "しばらく接続できません",
-        message: "認証の失敗が続いたため、Macが一時的に接続を止めています。10分ほど待ってからお試しください。"
+        message: "認証の失敗が続いたため、\(remote)が一時的に接続を止めています。10分ほど待ってからお試しください。"
     )
     static let network = SessionFailure(
         kind: .network,
