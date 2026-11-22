@@ -1,7 +1,9 @@
 import Foundation
 import LocalAuthentication
 import RemoteCore
+#if canImport(UIKit)
 import UIKit
+#endif
 
 /// 登録済みの Mac。秘密情報は持たず、ペアリング時に確認した Mac の公開鍵を保持する。
 struct SavedHost: Codable, Identifiable, Hashable {
@@ -43,12 +45,22 @@ final class AppModel: ObservableObject {
     }
 
     var deviceModel: String {
+        #if os(macOS)
+        // Mac の uname は "arm64" を返すので、機種（例: "Mac15,12"）を別に読む
+        var size = 0
+        sysctlbyname("hw.model", nil, &size, nil, 0)
+        var model = [CChar](repeating: 0, count: max(size, 1))
+        sysctlbyname("hw.model", &model, &size, nil, 0)
+        let name = String(cString: model)
+        return name.isEmpty ? "Mac" : name
+        #else
         var info = utsname()
         uname(&info)
         let machine = withUnsafeBytes(of: &info.machine) { raw in
             String(decoding: raw.prefix { $0 != 0 }, as: UTF8.self)
         }
         return machine.isEmpty ? UIDevice.current.model : machine
+        #endif
     }
 
     // MARK: - 登録先

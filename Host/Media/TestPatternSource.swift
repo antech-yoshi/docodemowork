@@ -8,6 +8,8 @@ import Foundation
 final class TestPatternSource {
     let width: Int
     let height: Int
+    /// 横に並べる画面の数（「両方のディスプレイ」の再現では 2）
+    let columns: Int
     private var pool: CVPixelBufferPool?
     private var frameIndex = 0
     /// 正規化座標のポインター位置（入力の確認用に描く）
@@ -20,9 +22,10 @@ final class TestPatternSource {
         if events.count > 6 { events.removeLast(events.count - 6) }
     }
 
-    init(width: Int, height: Int) {
+    init(width: Int, height: Int, columns: Int = 1) {
         self.width = width
         self.height = height
+        self.columns = max(1, columns)
         let attributes: [CFString: Any] = [
             kCVPixelBufferPixelFormatTypeKey: kCVPixelFormatType_32BGRA,
             kCVPixelBufferWidthKey: width,
@@ -66,6 +69,18 @@ final class TestPatternSource {
             context.addLine(to: CGPoint(x: w, y: y))
         }
         context.strokePath()
+
+        // 並べた画面の境目と番号
+        if columns > 1 {
+            let columnWidth = w / CGFloat(columns)
+            context.setFillColor(CGColor(red: 1, green: 0.8, blue: 0.2, alpha: 0.9))
+            for column in 1..<columns {
+                context.fill(CGRect(x: columnWidth * CGFloat(column) - 2, y: 0, width: 4, height: h))
+            }
+            for column in 0..<columns {
+                draw("ディスプレイ \(column + 1)", at: CGPoint(x: columnWidth * CGFloat(column) + columnWidth - 340, y: 40), size: 40, in: context)
+            }
+        }
 
         // 動くバー（フレームが届いているかの確認用）
         let barX = CGFloat(frameIndex * 8 % max(width, 1))

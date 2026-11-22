@@ -51,6 +51,40 @@ targets:
         ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
         TARGETED_DEVICE_FAMILY: "1,2"
 
+  # Mac クライアント（別の Mac からホストを操作する）
+  DocodemoWorkMac:
+    type: application
+    platform: macOS
+    deploymentTarget: "26.0"
+    sources:
+      - path: MacClient
+        excludes:
+          - Resources/Info.plist
+      # 接続・映像・音声・ペアリングは iPhone 版と同じものを使う
+      - path: Client/Session
+      - path: Client/Media
+      - path: Client/Model
+      - path: Client/App/AppModel.swift
+      - path: Client/Hosts/PairingFlow.swift
+    dependencies:
+      - package: RemoteCore
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: technology.ansung.DocodemoWorkMac
+        PRODUCT_NAME: DocodemoWork
+        PRODUCT_MODULE_NAME: DocodemoWorkMac
+        INFOPLIST_FILE: MacClient/Resources/Info.plist
+        INFOPLIST_KEY_CFBundleDisplayName: どこでもワーク
+        INFOPLIST_KEY_LSApplicationCategoryType: public.app-category.productivity
+        INFOPLIST_KEY_NSHumanReadableCopyright: ""
+        INFOPLIST_KEY_NSLocalNetworkUsageDescription: "Tailscale経由で自宅のMacに接続するために使用します。"
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
+        # キーチェーンに置く身元鍵はアプリの署名に紐づくため、毎回同じ開発用証明書で署名する
+        CODE_SIGN_IDENTITY: Apple Development
+        ENABLE_HARDENED_RUNTIME: YES
+        ENABLE_APP_SANDBOX: NO
+
   # Mac ホスト（メニューバー常駐）
   DocodemoWorkHost:
     type: application
@@ -84,5 +118,11 @@ schemes:
     build:
       targets:
         DocodemoWorkHost: all
+    run:
+      config: Debug
+  DocodemoWorkMac:
+    build:
+      targets:
+        DocodemoWorkMac: all
     run:
       config: Debug

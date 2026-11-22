@@ -36,7 +36,16 @@ final class ScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @uncheck
     var onStatus: ((StreamerStatus) -> Void)?
 
     // 以下は queue 上でのみ触る
-    private var stream: SCStream?
+    /// 取り込み中のストリーム（ふだんは1本。「両方のディスプレイ」ではディスプレイごとに1本）
+    private var streams: [SCStream] = []
+    /// 「両方のディスプレイ」のとき：ストリームごとの置き場所と、ディスプレイごとの最新の画面
+    private var tileOfStream: [ObjectIdentifier: DisplayMosaic.Tile] = [:]
+    private var tileFrames: [UInt32: CVPixelBuffer] = [:]
+    private var mosaic: DisplayMosaic?
+    private var compositor: FrameCompositor?
+    private var showsAll = false {
+        didSet { publishShowsAll(showsAll) }
+    }
     private var testPattern: TestPatternSource?
     private var testTimer: DispatchSourceTimer?
     private var encoder: VideoEncoder?
@@ -68,6 +77,8 @@ final class ScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @uncheck
     private let minimumBitrate = 300_000
 
     private var publishedDisplayID: CGDirectDisplayID = CGMainDisplayID()
+    private var publishedShowsAll = false
+    private var publishedCombinedBounds: CGRect?
 
     /// 表示中のディスプレイ（どのスレッドからでも読める）
     var activeDisplayID: CGDirectDisplayID {
@@ -76,9 +87,35 @@ final class ScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @uncheck
         return publishedDisplayID
     }
 
+    /// ディスプレイをすべて並べて映すよう選ばれているか（どのスレッドからでも読める）
+    var showsAllDisplays: Bool {
+        sinkLock.lock()
+        defer { sinkLock.unlock() }
+        return publishedShowsAll
+    }
+
+    /// すべて並べて映しているときの、映像全体に当たる範囲（グローバル座標。ポインターの位置の基準）
+    var combinedBounds: CGRect? {
+        sinkLock.lock()
+        defer { sinkLock.unlock() }
+        return publishedCombinedBounds
+    }
+
     private func publishDisplayID(_ id: CGDirectDisplayID) {
         sinkLock.lock()
         publishedDisplayID = id
+        sinkLock.unlock()
+    }
+
+    private func publishShowsAll(_ value: Bool) {
+        sinkLock.lock()
+        publishedShowsAll = value
+        sinkLock.unlock()
+    }
+
+    private func publishCombinedBounds(_ bounds: CGRect?) {
+        sinkLock.lock()
+        publishedCombinedBounds = bounds
         sinkLock.unlock()
     }
 
@@ -100,6 +137,8 @@ final class ScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @uncheck
             wantsRunning = false
             generation += 1
             teardownLocked()
+            // 並べる表示は、選んだ端末の接続のあいだだけ（次の接続は1枚の表示で始める。Mac 版は自分で頼み直す）
+            showsAll = false
             report(.idle)
         }
     }
@@ -125,8 +164,18 @@ final class ScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @uncheck
 
     func select(displayID: CGDirectDisplayID) {
         queue.async { [self] in
-            guard displayID != self.displayID else { return }
+            guard displayID != self.displayID || showsAll else { return }
+            showsAll = false
             self.displayID = displayID
+            if wantsRunning { restartLocked() }
+        }
+    }
+
+    /// ディスプレイをすべて、Mac の配置どおりに並べて映す
+    func selectAll() {
+        queue.async { [self] in
+            guard !showsAll else { return }
+            showsAll = true
             if wantsRunning { restartLocked() }
         }
     }
@@ -146,6 +195,14 @@ final class ScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @uncheck
     /// 新しい接続先に切り替わったとき（未確認数を捨ててキーフレームから送り直す）
     func resetForNewClient() {
         queue.async { [self] in
+            // 別の端末が接続を引き継いだときも、並べる表示は引き継がない（iPhone の小さな画面に並ぶのを避ける）
+            if showsAll {
+                showsAll = false
+                if wantsRunning {
+                    restartLocked()
+                    return
+                }
+            }
             resetFlowLocked()
             pumpLocked()
         }
@@ -156,7 +213,7 @@ final class ScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @uncheck
             forceKeyframe = true
             lastParameterSets = []
             // 静止画面でも最後の 1 枚をキーフレームとして送り直す
-            if latest != nil { dirty = true }
+            if hasFrameLocked { dirty = true }
             pumpLocked()
         }
     }
@@ -200,14 +257,21 @@ final class ScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @uncheck
         }
         let settings = settings
         let displayID = displayID
-        Task { await self.startCapture(generation: currentGeneration, settings: settings, displayID: displayID) }
+        if showsAll {
+            Task { await self.startMosaicCapture(generation: currentGeneration, settings: settings) }
+        } else {
+            Task { await self.startCapture(generation: currentGeneration, settings: settings, displayID: displayID) }
+        }
     }
 
     private func teardownLocked() {
-        if let stream {
-            stream.stopCapture { _ in }
-        }
-        stream = nil
+        streams.forEach { $0.stopCapture { _ in } }
+        streams = []
+        tileOfStream = [:]
+        tileFrames = [:]
+        mosaic = nil
+        compositor = nil
+        publishCombinedBounds(nil)
         testTimer?.cancel()
         testTimer = nil
         testPattern = nil
@@ -227,8 +291,10 @@ final class ScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @uncheck
         forceKeyframe = true
         lastParameterSets = []
         latencyEMA = 0
-        if latest != nil { dirty = true }
+        if hasFrameLocked { dirty = true }
     }
+
+    private var hasFrameLocked: Bool { latest != nil || !tileFrames.isEmpty }
 
     private func startCapture(generation startGeneration: Int, settings: StreamSettings, displayID: CGDirectDisplayID) async {
         do {
@@ -268,7 +334,7 @@ final class ScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @uncheck
                     stream.stopCapture { _ in }
                     return
                 }
-                self.stream = stream
+                streams = [stream]
                 self.displayID = display.displayID
                 makeEncoderLocked(width: size.width, height: size.height)
                 if settings.audioEnabled { makeAudioEncoder(bitrate: settings.effectiveAudioBitrateKbps * 1000) }
@@ -286,16 +352,97 @@ final class ScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @uncheck
         }
     }
 
+    /// 「両方のディスプレイ」：ディスプレイごとに、映像の中の置き場所の大きさで取り込み、1枚に貼り合わせて送る
+    private func startMosaicCapture(generation startGeneration: Int, settings: StreamSettings) async {
+        var started: [(stream: SCStream, tile: DisplayMosaic.Tile)] = []
+        do {
+            let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
+            let displays = content.displays.filter { !CGDisplayBounds($0.displayID).isEmpty }
+            guard displays.count >= 2,
+                  let mosaic = DisplayMosaic.layout(
+                      displays.map { (id: $0.displayID, bounds: CGDisplayBounds($0.displayID)) },
+                      maxLongEdge: Self.mosaicLongEdge(settings)
+                  )
+            else {
+                // ディスプレイが1枚しかなければ、ふだんどおり映す
+                queue.async { [self] in
+                    guard startGeneration == generation else { return }
+                    showsAll = false
+                    restartLocked()
+                }
+                return
+            }
+            for (index, display) in displays.enumerated() {
+                guard let tile = mosaic.tiles.first(where: { $0.displayID == display.displayID }) else { continue }
+                let withAudio = settings.audioEnabled && index == 0
+                let config = SCStreamConfiguration()
+                config.width = Int(tile.frame.width)
+                config.height = Int(tile.frame.height)
+                config.minimumFrameInterval = CMTime(value: 1, timescale: CMTimeScale(settings.effectiveFPS))
+                config.pixelFormat = kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
+                config.queueDepth = 6
+                config.showsCursor = true
+                config.capturesAudio = withAudio
+                config.sampleRate = 48_000
+                config.channelCount = 2
+                config.excludesCurrentProcessAudio = true
+
+                let filter = SCContentFilter(display: display, excludingApplications: [], exceptingWindows: [])
+                let stream = SCStream(filter: filter, configuration: config, delegate: self)
+                try stream.addStreamOutput(self, type: .screen, sampleHandlerQueue: queue)
+                // 音は1本目のストリームからだけ取る（同じ音が重ならないように）
+                if withAudio { try stream.addStreamOutput(self, type: .audio, sampleHandlerQueue: audioQueue) }
+                try await stream.startCapture()
+                started.append((stream, tile))
+            }
+
+            queue.async { [self] in
+                guard startGeneration == generation else {
+                    started.forEach { $0.stream.stopCapture { _ in } }
+                    return
+                }
+                streams = started.map(\.stream)
+                tileOfStream = Dictionary(uniqueKeysWithValues: started.map { (ObjectIdentifier($0.stream), $0.tile) })
+                self.mosaic = mosaic
+                compositor = FrameCompositor(width: mosaic.width, height: mosaic.height)
+                publishCombinedBounds(mosaic.bounds)
+                makeEncoderLocked(width: mosaic.width, height: mosaic.height)
+                if settings.audioEnabled { makeAudioEncoder(bitrate: settings.effectiveAudioBitrateKbps * 1000) }
+                report(.running(displayID: displayID, width: mosaic.width, height: mosaic.height))
+                pumpLocked()
+            }
+        } catch {
+            started.forEach { $0.stream.stopCapture { _ in } }
+            let nsError = error as NSError
+            let denied = nsError.domain == SCStreamErrorDomain && nsError.code == SCStreamError.userDeclined.rawValue
+            let message = denied
+                ? "画面収録が許可されていません。"
+                : HostWarning.screenCaptureFailed.message + "（\(nsError.localizedDescription)）"
+            report(.failed(message: message, permissionDenied: denied, noDisplay: false))
+            scheduleRetry(generation: startGeneration)
+        }
+    }
+
+    /// 2枚を並べると横に長くなるので、画質設定の長辺の上限を 1.5 倍まで広げる（高画質なら 1920×1080 を2枚そのままの大きさ）
+    static func mosaicLongEdge(_ settings: StreamSettings) -> Int {
+        min(4096, settings.effectiveMaxLongEdge * 3 / 2)
+    }
+
     private func scheduleRetry(generation retryGeneration: Int) {
         queue.asyncAfter(deadline: .now() + 3) { [self] in
-            guard wantsRunning, retryGeneration == generation, stream == nil, !HostSettings.testPattern else { return }
+            guard wantsRunning, retryGeneration == generation, streams.isEmpty, !HostSettings.testPattern else { return }
             restartLocked()
         }
     }
 
     private func startTestPatternLocked() {
-        let size = Self.captureSize(width: testPatternSize.width, height: testPatternSize.height, scale: 1, maxLongEdge: settings.effectiveMaxLongEdge)
-        let pattern = TestPatternSource(width: size.width, height: size.height)
+        // 「両方のディスプレイ」は、テスト映像を横に2枚並べた大きさで再現する
+        let columns = showsAll ? 2 : 1
+        let maxLongEdge = showsAll ? Self.mosaicLongEdge(settings) : settings.effectiveMaxLongEdge
+        let size = Self.captureSize(width: testPatternSize.width * columns, height: testPatternSize.height, scale: 1, maxLongEdge: maxLongEdge)
+        let main = CGDisplayBounds(CGMainDisplayID())
+        publishCombinedBounds(showsAll ? CGRect(x: main.minX, y: main.minY, width: main.width * 2, height: main.height) : nil)
+        let pattern = TestPatternSource(width: size.width, height: size.height, columns: columns)
         testPattern = pattern
         makeEncoderLocked(width: size.width, height: size.height)
         let timer = DispatchSource.makeTimerSource(queue: queue)
@@ -343,7 +490,11 @@ final class ScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @uncheck
                   status == .complete,
                   let pixelBuffer = sampleBuffer.imageBuffer
             else { return }
-            latest = pixelBuffer
+            if let tile = tileOfStream[ObjectIdentifier(stream)] {
+                tileFrames[tile.displayID] = pixelBuffer
+            } else {
+                latest = pixelBuffer
+            }
             dirty = true
             pumpLocked()
         case .audio:
@@ -355,8 +506,10 @@ final class ScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @uncheck
 
     func stream(_ stream: SCStream, didStopWithError error: Error) {
         queue.async { [self] in
-            guard stream === self.stream else { return }
-            self.stream = nil
+            guard streams.contains(where: { $0 === stream }) else { return }
+            // 1本でも止まったら全部止めて取り込み直す（「両方のディスプレイ」で片方だけ映るのを避ける）
+            streams.forEach { $0.stopCapture { _ in } }
+            streams = []
             report(.failed(message: HostWarning.screenCaptureFailed.message + "（\(error.localizedDescription)）", permissionDenied: false, noDisplay: false))
             scheduleRetry(generation: generation)
         }
@@ -365,12 +518,14 @@ final class ScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @uncheck
     // MARK: - エンコードと送信
 
     private func pumpLocked() {
-        guard let encoder, dirty, let pixelBuffer = latest, sink != nil else { return }
+        guard let encoder, dirty, hasFrameLocked, sink != nil else { return }
         let unacked = Int(lastSent &- lastAcked)
         guard unacked + inEncoder < maxFramesInFlight else {
             recoverIfStalledLocked()
             return
         }
+        // 送れることが決まってから貼り合わせる（送らない画面を合成しない）
+        guard let pixelBuffer = frameToEncodeLocked() else { return }
         dirty = false
         inEncoder += 1
         let keyframe = forceKeyframe
@@ -389,6 +544,12 @@ final class ScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @uncheck
                 streamer.pumpLocked()
             }
         }
+    }
+
+    private func frameToEncodeLocked() -> CVPixelBuffer? {
+        guard let mosaic, let compositor else { return latest }
+        let parts = mosaic.tiles.compactMap { tile in tileFrames[tile.displayID].map { (buffer: $0, frame: tile.frame) } }
+        return parts.isEmpty ? nil : compositor.compose(parts)
     }
 
     private func sendLocked(_ frame: EncodedFrame, encoder: VideoEncoder) {

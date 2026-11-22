@@ -10,6 +10,8 @@ public enum ControlMessage: Codable, Equatable, Sendable {
     case releaseAll
     case streamSettings(StreamSettings)
     case selectDisplay(UInt32)
+    /// 接続先のディスプレイをすべて、並び順どおりに1枚の映像にする（HostFeature.allDisplays に対応した Mac だけに送る）
+    case selectAllDisplays
     case requestKeyframe
     /// 2本指スクロールを離したときの速度（pt/秒）。Mac 側で慣性スクロールを生成する。
     case scrollFling(vx: Double, vy: Double)

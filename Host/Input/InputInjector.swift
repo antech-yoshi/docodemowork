@@ -31,6 +31,8 @@ final class InputInjector: @unchecked Sendable {
 
     /// 表示中ディスプレイ（ポインターの移動範囲と絶対座標の基準）
     var displayIDProvider: () -> CGDirectDisplayID? = { nil }
+    /// ディスプレイをすべて並べて映しているときの、映像全体に当たる範囲（ポインターの移動範囲と絶対座標の基準。ふだんは nil）
+    var combinedBoundsProvider: () -> CGRect? = { nil }
     /// ポインター位置が変わったとき（表示中ディスプレイ内の正規化座標）
     var onCursorMoved: ((CGPoint) -> Void)?
 
@@ -93,6 +95,7 @@ final class InputInjector: @unchecked Sendable {
     }
 
     private func activeBounds() -> CGRect {
+        if let combined = combinedBoundsProvider(), !combined.isEmpty { return combined }
         if let id = displayIDProvider() {
             let bounds = CGDisplayBounds(id)
             if !bounds.isEmpty { return bounds }
@@ -408,11 +411,21 @@ final class InputInjector: @unchecked Sendable {
             press(KeyCombo(keyCode: MacKey.q, modifiers: [.control, .command]))
         case .maximizeWindow:
             do {
-                try WindowArranger.maximizeFrontWindow(on: displayIDProvider() ?? CGMainDisplayID())
+                try WindowArranger.maximizeFrontWindow(on: displayForWindowActions())
             } catch {
                 onNotice(Notice(.warning, (error as? WindowArranger.Failure)?.message ?? "ウインドウを最大化できませんでした。"))
             }
         }
+    }
+
+    /// ウインドウを広げる先のディスプレイ。並べて映しているときは、ポインターのあるディスプレイ。
+    private func displayForWindowActions() -> CGDirectDisplayID {
+        if combinedBoundsProvider() != nil {
+            var display: CGDirectDisplayID = 0
+            var count: UInt32 = 0
+            if CGGetDisplaysWithPoint(currentLocation(), 1, &display, &count) == .success, count > 0 { return display }
+        }
+        return displayIDProvider() ?? CGMainDisplayID()
     }
 
     private func pressHotKey(_ hotKey: SymbolicHotKey, name: String, onNotice: (Notice) -> Void) {
