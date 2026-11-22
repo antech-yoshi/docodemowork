@@ -130,6 +130,101 @@ final class GestureEngineTests: XCTestCase {
         XCTAssertEqual(actions, [.swipe(fingers: 4, direction: .up)])
     }
 
+    func testThreeFingerSwipesWhenConfigured() {
+        // iPad の初期設定（スワイプもドラッグも3本指）：素早く払って離すとスワイプになり、ボタンは押さない
+        engine.configuration.swipeFingers = 3
+        let starts = [(100.0, 300.0), (140.0, 300.0), (180.0, 300.0)]
+        engine.touchesBegan([p(1, 100, 300), p(2, 140, 300), p(3, 180, 300)], at: 0)
+        let t = drag([1, 2, 3], from: starts, by: (-120, 5), steps: 8, startTime: 0)
+        engine.touchesEnded([1, 2, 3], at: t + 0.01)
+        XCTAssertEqual(actions, [.swipe(fingers: 3, direction: .left)])
+
+        actions = []
+        engine.touchesBegan([p(1, 100, 300), p(2, 140, 300), p(3, 180, 300)], at: 1)
+        let t2 = drag([1, 2, 3], from: starts, by: (0, 150), steps: 8, startTime: 1)
+        engine.touchesEnded([1, 2, 3], at: t2 + 0.01)
+        XCTAssertEqual(actions, [.swipe(fingers: 3, direction: .down)])
+    }
+
+    func testThreeFingerSwipeSettingKeepsTapAndFourFingers() {
+        engine.configuration.swipeFingers = 3
+        // 3本指のタップは中クリックのまま
+        engine.touchesBegan([p(1, 100, 300), p(2, 140, 300), p(3, 180, 300)], at: 0)
+        engine.touchesEnded([1, 2, 3], at: 0.1)
+        XCTAssertEqual(actions, [.click(.middle)])
+
+        // 4本指でもスワイプになる（iPad の設定で4本指を使えるようにしている場合）
+        actions = []
+        let starts = [(50.0, 300.0), (90.0, 300.0), (130.0, 300.0), (170.0, 300.0)]
+        engine.touchesBegan((1...4).map { p($0, starts[$0 - 1].0, starts[$0 - 1].1) }, at: 1)
+        let t = drag([1, 2, 3, 4], from: starts, by: (120, 0), steps: 8, startTime: 1)
+        engine.touchesEnded([1, 2, 3, 4], at: t + 0.01)
+        XCTAssertEqual(actions, [.swipe(fingers: 4, direction: .right)])
+    }
+
+    func testThreeFingerSwipeOnlyFiresWhileMoving() {
+        // 3本指のドラッグを切っているときは、ゆっくり動かしてもスワイプになる（離すのを待たない）
+        engine.configuration.swipeFingers = 3
+        engine.configuration.threeFingerDrag = false
+        let starts = [(100.0, 300.0), (140.0, 300.0), (180.0, 300.0)]
+        engine.touchesBegan([p(1, 100, 300), p(2, 140, 300), p(3, 180, 300)], at: 0)
+        _ = drag([1, 2, 3], from: starts, by: (120, 0), steps: 30, startTime: 0, interval: 1.0 / 60)
+        XCTAssertEqual(actions, [.swipe(fingers: 3, direction: .right)])
+    }
+
+    func testThreeFingerHoldAndMoveDragsWithoutLosingMovement() {
+        // スワイプもドラッグも3本指：触れたまま動かし続けると、0.3秒たったところでドラッグが始まる
+        engine.configuration.swipeFingers = 3
+        engine.configuration.acceleration = false
+        let starts = [(100.0, 300.0), (140.0, 300.0), (180.0, 300.0)]
+        engine.touchesBegan([p(1, 100, 300), p(2, 140, 300), p(3, 180, 300)], at: 0)
+        let t = drag([1, 2, 3], from: starts, by: (120, 60), steps: 30, startTime: 0, interval: 1.0 / 60)
+        engine.touchesEnded([1, 2, 3], at: t + 0.01)
+
+        XCTAssertEqual(actions.first, .buttonDown(.left))
+        XCTAssertEqual(actions.last, .buttonUp(.left))
+        XCTAssertFalse(actions.contains { if case .swipe = $0 { return true } else { return false } })
+        // 決まるまでの移動も、ボタンを押したあとにまとめて届く（合計は指の動きの 1.6 倍＝基本の倍率）
+        XCTAssertEqual(moves.reduce(0) { $0 + $1.0 }, 120 * 1.6, accuracy: 0.001)
+        XCTAssertEqual(moves.reduce(0) { $0 + $1.1 }, 60 * 1.6, accuracy: 0.001)
+    }
+
+    func testThreeFingerRestThenMoveDragsImmediately() {
+        // 指を置いてひと呼吸おいてから動かしたときは、待たずにドラッグを始める
+        engine.configuration.swipeFingers = 3
+        let starts = [(100.0, 300.0), (140.0, 300.0), (180.0, 300.0)]
+        engine.touchesBegan([p(1, 100, 300), p(2, 140, 300), p(3, 180, 300)], at: 0)
+        _ = drag([1, 2, 3], from: starts, by: (30, 0), steps: 3, startTime: 0.4)
+        XCTAssertEqual(actions.first, .buttonDown(.left))
+        XCTAssertGreaterThanOrEqual(moves.count, 1)
+    }
+
+    func testThreeFingerUndecidedBecomesDragOnTick() {
+        // 少し動かして止めたまま触れ続けた場合も、時間がたてばドラッグになる（画面更新ごとの tick で進む）
+        engine.configuration.swipeFingers = 3
+        let starts = [(100.0, 300.0), (140.0, 300.0), (180.0, 300.0)]
+        engine.touchesBegan([p(1, 100, 300), p(2, 140, 300), p(3, 180, 300)], at: 0)
+        _ = drag([1, 2, 3], from: starts, by: (30, 0), steps: 3, startTime: 0)
+        XCTAssertTrue(actions.isEmpty, "決まるまでは何も送らない")
+        engine.tick(at: 0.2)
+        XCTAssertTrue(actions.isEmpty)
+        engine.tick(at: 0.31)
+        XCTAssertEqual(actions.first, .buttonDown(.left))
+        XCTAssertEqual(moves.count, 1)
+        engine.touchesEnded([1, 2, 3], at: 0.5)
+        XCTAssertEqual(actions.last, .buttonUp(.left))
+    }
+
+    func testThreeFingerShortQuickMoveDoesNothing() {
+        // 素早く離したが動きが小さい（スワイプに満たない）ときは、何もしない
+        engine.configuration.swipeFingers = 3
+        let starts = [(100.0, 300.0), (140.0, 300.0), (180.0, 300.0)]
+        engine.touchesBegan([p(1, 100, 300), p(2, 140, 300), p(3, 180, 300)], at: 0)
+        let t = drag([1, 2, 3], from: starts, by: (30, 0), steps: 3, startTime: 0)
+        engine.touchesEnded([1, 2, 3], at: t + 0.01)
+        XCTAssertTrue(actions.isEmpty)
+    }
+
     func testLongPressStartsDrag() {
         engine.touchesBegan([p(1, 100, 100)], at: 0)
         engine.tick(at: 0.3)

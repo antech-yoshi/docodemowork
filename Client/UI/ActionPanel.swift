@@ -83,7 +83,7 @@ struct ActionPanel: View {
 
     private func pushClipboard() {
         guard let text = UIPasteboard.general.string, !text.isEmpty else {
-            session.post(Notice(.info, "iPhoneのクリップボードに文字がありません。"))
+            session.post(Notice(.info, "\(ThisDevice.name)のクリップボードに文字がありません。"))
             return onClose()
         }
         run(.clipboardPush(text))

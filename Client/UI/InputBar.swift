@@ -34,6 +34,10 @@ final class RemoteTextField: UITextField, UITextFieldDelegate {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError() }
 
+    /// 3本指の取り消し/やり直しなど、iOS の編集ジェスチャーをトラックパッド操作と競合させない
+    /// （キーボードを出している間は、この入力欄が操作の受け手になるため、ここでも切っておく）
+    override var editingInteractionConfiguration: UIEditingInteractionConfiguration { .none }
+
     private func applyTraits() {
         // すぐ送るときは自動修正を切る（送った後の文字は直せないため）
         let immediate = sendMode == .immediate

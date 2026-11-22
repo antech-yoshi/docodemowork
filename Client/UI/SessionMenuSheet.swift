@@ -151,7 +151,7 @@ struct UnlockSheet: View {
                         .submitLabel(.go)
                         .onSubmit(send)
                 } footer: {
-                    Text("本人確認のあと、Macのロック画面にパスワードを入力します。パスワードはこのiPhoneにもMacにも保存しません。macOSの制限でロック画面への入力が受け付けられない場合は解除できません（試験的な機能です）。")
+                    Text("本人確認のあと、Macのロック画面にパスワードを入力します。パスワードはこの\(ThisDevice.name)にもMacにも保存しません。macOSの制限でロック画面への入力が受け付けられない場合は解除できません（試験的な機能です）。")
                 }
                 Section {
                     Button(action: send) {

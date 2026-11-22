@@ -17,6 +17,7 @@ struct SettingsView: View {
     @AppStorage(ClientPrefs.Key.threeFingerDrag) private var threeFingerDrag = true
     @AppStorage(ClientPrefs.Key.padPinchZoom) private var padPinchZoom = true
     @AppStorage(ClientPrefs.Key.fourFingerSwipes) private var fourFingerSwipes = true
+    @AppStorage(ClientPrefs.Key.swipeFingers) private var swipeFingers = ThisDevice.isPad ? 3 : 4
     @AppStorage(ClientPrefs.Key.fourFingerDownAction) private var fourFingerDownAction = ClientPrefs.FourFingerDownAction.closeMissionControl.rawValue
     @AppStorage(ClientPrefs.Key.haptics) private var haptics = true
     @AppStorage(ClientPrefs.Key.followPointer) private var followPointer = true
@@ -24,8 +25,16 @@ struct SettingsView: View {
     @AppStorage(ClientPrefs.Key.qualityCellular) private var qualityCellular = QualityPreset.saver.rawValue
     @AppStorage(ClientPrefs.Key.audioEnabled) private var audioEnabled = false
     @AppStorage(ClientPrefs.Key.requireBiometrics) private var requireBiometrics = false
-    @AppStorage(ClientPrefs.Key.deviceName) private var deviceName = "iPhone"
+    @AppStorage(ClientPrefs.Key.deviceName) private var deviceName = ThisDevice.name
     @AppStorage(ClientPrefs.Key.textSendMode) private var textSendMode = ClientPrefs.TextSendMode.immediate.rawValue
+
+    /// 3本指・4本指の使い方の説明（設定に合わせて変わる）
+    private var threeAndFourFingerSummary: String {
+        var parts: [String] = []
+        if threeFingerDrag { parts.append("3本指でドラッグ") }
+        if fourFingerSwipes { parts.append("\(swipeFingers == 3 ? 3 : 4)本指のスワイプで操作スペースの切り替えとMission Control") }
+        return parts.isEmpty ? "" : parts.joined(separator: "、") + "。"
+    }
 
     var body: some View {
         Form {
@@ -46,20 +55,30 @@ struct SettingsView: View {
             } header: {
                 Text("トラックパッド")
             } footer: {
-                Text("1本指で移動・タップで左クリック、2本指でスクロール・タップで右クリック・ピンチで表示の拡大縮小、3本指でドラッグ、4本指で操作スペースの切り替えとMission Control。")
+                Text("1本指で移動・タップで左クリック、2本指でスクロール・タップで右クリック・ピンチで表示の拡大縮小。" + threeAndFourFingerSummary)
             }
 
-            Section("ジェスチャー") {
+            Section {
                 Toggle("1本指の長押しでボタンを押したままにする", isOn: $longPressDrag)
-                Toggle("3本指でドラッグ", isOn: $threeFingerDrag)
                 Toggle("2本指のピンチで表示を拡大・縮小", isOn: $padPinchZoom)
-                Toggle("4本指スワイプ（操作スペース・Mission Control）", isOn: $fourFingerSwipes)
-                Picker("4本指で下にスワイプ", selection: $fourFingerDownAction) {
+                Toggle("スワイプで操作スペースを切り替える（Mission Controlも）", isOn: $fourFingerSwipes)
+                Picker("スワイプに使う指", selection: $swipeFingers) {
+                    Text("3本指").tag(3)
+                    Text("4本指").tag(4)
+                }
+                .disabled(!fourFingerSwipes)
+                Picker("下にスワイプ", selection: $fourFingerDownAction) {
                     ForEach(ClientPrefs.FourFingerDownAction.allCases) { item in
                         Text(item.displayName).tag(item.rawValue)
                     }
                 }
                 .disabled(!fourFingerSwipes)
+                Toggle("3本指でドラッグ", isOn: $threeFingerDrag)
+            } header: {
+                Text("ジェスチャー")
+            } footer: {
+                Text("スワイプとドラッグの両方を3本指にしているときは、素早く払って指を離すとスワイプ、指を置いたまま動かすとドラッグになります（触れてすぐ動かしたドラッグは、動き出しが少し遅れます）。"
+                    + (ThisDevice.isPad ? "iPadでは、4本指・5本指の操作はiPad自身のジェスチャー（アプリの切り替えなど）に使われ、アプリからは止められないため、3本指を初期値にしています。" : ""))
             }
 
             Section {
@@ -67,7 +86,7 @@ struct SettingsView: View {
             } header: {
                 Text("画面表示")
             } footer: {
-                Text("トラックパッドの背景にMacの画面を表示します。iPhone側に疑似カーソルは表示せず、映像内のMacのポインターがそのまま見えます。")
+                Text("トラックパッドの背景にMacの画面を表示します。\(ThisDevice.name)側に疑似カーソルは表示せず、映像内のMacのポインターがそのまま見えます。")
             }
 
             Section {
@@ -95,15 +114,15 @@ struct SettingsView: View {
             }
 
             Section {
-                Toggle("接続の前にFace IDで本人確認する", isOn: $requireBiometrics)
-                TextField("このiPhoneの名前", text: $deviceName)
-                LabeledContent("このiPhoneの鍵の指紋") {
+                Toggle("接続の前に\(Biometrics.methodName)で本人確認する", isOn: $requireBiometrics)
+                TextField("この\(ThisDevice.name)の名前", text: $deviceName)
+                LabeledContent("この\(ThisDevice.name)の鍵の指紋") {
                     Text(model.identity.fingerprint).font(.footnote.monospaced())
                 }
             } header: {
                 Text("セキュリティ")
             } footer: {
-                Text("名前はMacの登録端末一覧に表示されます。接続にはTailscaleへの参加に加えて、このiPhoneの鍵による認証が必要です。")
+                Text("名前はMacの登録端末一覧に表示されます。接続にはTailscaleへの参加に加えて、この\(ThisDevice.name)の鍵による認証が必要です。")
             }
 
             if showsHostSection {

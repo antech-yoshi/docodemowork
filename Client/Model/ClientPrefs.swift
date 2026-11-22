@@ -1,7 +1,7 @@
 import Foundation
 import RemoteCore
 
-/// iPhone 側の設定。画面では同じキーの @AppStorage で読み書きする。
+/// iPhone・iPad 側の設定。画面では同じキーの @AppStorage で読み書きする。
 enum ClientPrefs {
     enum Key {
         static let pointerSpeed = "pointerSpeed"
@@ -14,6 +14,7 @@ enum ClientPrefs {
         static let threeFingerDrag = "threeFingerDrag"
         static let padPinchZoom = "padPinchZoom"
         static let fourFingerSwipes = "fourFingerSwipes"
+        static let swipeFingers = "swipeFingers"
         static let fourFingerDownAction = "fourFingerDownAction"
         static let haptics = "haptics"
         static let followPointer = "followPointer"
@@ -110,6 +111,8 @@ enum ClientPrefs {
             Key.threeFingerDrag: true,
             Key.padPinchZoom: true,
             Key.fourFingerSwipes: true,
+            // iPad は4本指・5本指の操作を iPad 自身のジェスチャー（アプリの切り替えなど）に使い、アプリからは止められないので、3本指にする
+            Key.swipeFingers: ThisDevice.isPad ? 3 : 4,
             Key.fourFingerDownAction: FourFingerDownAction.closeMissionControl.rawValue,
             Key.haptics: true,
             Key.followPointer: true,
@@ -117,7 +120,7 @@ enum ClientPrefs {
             Key.qualityCellular: QualityPreset.saver.rawValue,
             Key.audioEnabled: false,
             Key.requireBiometrics: false,
-            Key.deviceName: "iPhone",
+            Key.deviceName: ThisDevice.name,
             Key.shortcutIDs: ShortcutCatalog.defaultIDs.joined(separator: ","),
             Key.textSendMode: TextSendMode.immediate.rawValue,
         ])
@@ -132,7 +135,7 @@ enum ClientPrefs {
     static var requireBiometrics: Bool { d.bool(forKey: Key.requireBiometrics) }
     static var deviceName: String {
         let name = d.string(forKey: Key.deviceName)?.trimmingCharacters(in: .whitespaces) ?? ""
-        return name.isEmpty ? "iPhone" : name
+        return name.isEmpty ? ThisDevice.name : name
     }
     static var fourFingerDownAction: FourFingerDownAction {
         FourFingerDownAction(rawValue: d.string(forKey: Key.fourFingerDownAction) ?? "") ?? .closeMissionControl
@@ -184,6 +187,8 @@ enum ClientPrefs {
         c.tapMaxMovement = sensitivity.maxMovement
         c.longPressDrag = d.bool(forKey: Key.longPressDrag)
         c.threeFingerDrag = d.bool(forKey: Key.threeFingerDrag)
+        // スワイプを使わない設定のときは、3本指をスワイプに取られないようにする
+        c.swipeFingers = fourFingerSwipes && d.integer(forKey: Key.swipeFingers) == 3 ? 3 : 4
         c.pinchToZoom = d.bool(forKey: Key.padPinchZoom)
         return c
     }

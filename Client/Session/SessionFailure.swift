@@ -89,7 +89,7 @@ struct SessionFailure: Error, Equatable {
     static let tailscaleOff = SessionFailure(
         kind: .tailscaleOff,
         title: "Tailscaleがつながっていません",
-        message: "iPhoneのTailscaleアプリを開いて接続（VPNをオン）してから、もう一度お試しください。"
+        message: "\(ThisDevice.name)のTailscaleアプリを開いて接続（VPNをオン）してから、もう一度お試しください。"
     )
     static let unreachable = SessionFailure(
         kind: .unreachable,
@@ -113,7 +113,7 @@ struct SessionFailure: Error, Equatable {
     )
     static let notPaired = SessionFailure(
         kind: .notPaired,
-        title: "このiPhoneはMacに登録されていません",
+        title: "この\(ThisDevice.name)はMacに登録されていません",
         message: "Mac側で登録が解除された可能性があります。Macのメニューから「iPhoneを追加」を開き、もう一度ペアリングしてください。"
     )
     static let expired = SessionFailure(
@@ -129,7 +129,7 @@ struct SessionFailure: Error, Equatable {
     static let versionMismatch = SessionFailure(
         kind: .versionMismatch,
         title: "アプリのバージョンが合いません",
-        message: "iPhoneとMacのアプリを同じバージョンに更新してください。"
+        message: "\(ThisDevice.name)とMacのアプリを同じバージョンに更新してください。"
     )
     static let rateLimited = SessionFailure(
         kind: .rateLimited,

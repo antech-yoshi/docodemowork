@@ -91,7 +91,13 @@ struct AddHostView: View {
                 }
             }
             .onAppear {
-                if let link { apply(link) }
+                guard let link else { return }
+                apply(link)
+                #if DEBUG
+                // 動作確認用：起動引数 -autoStartPairing YES のときは、URL から開いた登録をそのまま始める。
+                // （ふだんは、URL から開いたときは内容を見てから自分でボタンを押す。知らない相手の URL で勝手に登録が始まらないように）
+                if UserDefaults.standard.bool(forKey: "autoStartPairing") { startPairing() }
+                #endif
             }
             .onChange(of: flow.step) {
                 if case .succeeded = flow.step {

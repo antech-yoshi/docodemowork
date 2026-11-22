@@ -14,5 +14,13 @@
 			</array>
 		</dict>
 	</array>
+	<!-- ウインドウは1つだけにする（iPad で2つ目のウインドウを開くと、同じ接続の画面が2つ重なって映像が片方にしか出ないため） -->
+	<key>UIApplicationSceneManifest</key>
+	<dict>
+		<key>UIApplicationSupportsMultipleScenes</key>
+		<false/>
+		<key>UISceneConfigurations</key>
+		<dict/>
+	</dict>
 </dict>
 </plist>

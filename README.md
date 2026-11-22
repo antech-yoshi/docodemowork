@@ -2,13 +2,14 @@
 
 iPhone 17 から、自宅の Mac mini を Tailscale 経由で操作するためのアプリです。
 要件定義書「iPhone 17 × Mac リモート操作アプリ v1.1」に沿って作っています。
+同じアプリを iPad にも入れられます（以下の説明の「iPhone」は iPad でも同じです。iPad での確認状況は「要件との対応と確認状況」の表を見てください）。
 
 - **iPhone アプリ「どこでもワーク」**：Mac の画面を表示し、その iPhone 全面をそのまま Mac のトラックパッドとして使います。iPhone 側に疑似カーソルは描かず、映像に映る Mac 本来のポインターを相対移動させます。
 - **Mac アプリ「DocodemoWork Host」**：メニューバーに常駐し、画面と音声を送り、iPhone からの操作を Mac の入力として実行します。
 
 ```
 docodemowork/
-├── Client/                 iPhone アプリ（SwiftUI + UIKit）
+├── Client/                 iPhone・iPad アプリ（SwiftUI + UIKit）
 ├── Host/                   Mac アプリ（SwiftUI、メニューバー常駐）
 ├── Packages/RemoteCore/    共通部分（通信・暗号・認証・ジェスチャー判定・キー対応表）とテスト
 ├── scripts/                Mac アプリのインストール、アイコン生成
@@ -20,6 +21,7 @@ docodemowork/
 | 項目 | 内容 |
 | --- | --- |
 | iPhone | iPhone 17（iOS 26 以降） |
+| iPad（使う場合） | iPadOS 26 以降。iPhone と同じアプリを入れます（確認状況は下の表） |
 | Mac | 自宅の Mac mini（macOS 14 以降）。ディスプレイ（または HDMI ダミープラグ）が接続されていること |
 | Tailscale | iPhone と Mac mini の両方で同じアカウントにログインし、接続しておく（組織の tailnet で新しい端末の承認が必要な場合は、管理画面 login.tailscale.com の Machines で承認する） |
 | ビルド環境 | Xcode 26 以降、XcodeGen（`brew install xcodegen`）、Apple Developer チーム `7SFA9GGVFK` の開発用証明書 |
@@ -58,14 +60,22 @@ docodemowork/
 
 設定画面（メニューの「設定…」）では、ポート、スリープ防止、クリップボード共有、ロック解除操作、登録端末の確認・解除、使われていない端末の自動失効などを変更できます。
 
-### 3. iPhone にアプリを入れる
+### 3. iPhone・iPad にアプリを入れる
 
 ```bash
 xcodegen generate
 open DocodemoWork.xcodeproj
 ```
 
-スキーム「DocodemoWork」と接続した iPhone を選んで実行します（初回は iPhone の 設定 > プライバシーとセキュリティ > デベロッパモード をオンにする必要があります）。
+スキーム「DocodemoWork」と接続した iPhone（または iPad）を選んで実行します（初回は端末の 設定 > プライバシーとセキュリティ > デベロッパモード をオンにする必要があります）。
+
+Xcode の画面を開かずに、コマンドだけで入れることもできます。端末をケーブルで Mac につなぎ、ロックを解除しておきます（つないだことのない Mac では、端末に出る「このコンピュータを信頼しますか？」で「信頼」を選びます）。
+
+```bash
+xcodebuild -project DocodemoWork.xcodeproj -scheme DocodemoWork -configuration Release -derivedDataPath build/DerivedData -destination generic/platform=iOS build
+xcrun devicectl list devices    # 端末の UDID を確かめる（State が available になっていること）
+xcrun devicectl device install app --device <端末のUDID> build/DerivedData/Build/Products/Release-iphoneos/DocodemoWork.app
+```
 
 ### 4. ペアリング（初回だけ）
 
@@ -93,6 +103,8 @@ iPhone の画面全体（操作バーを除く）がトラックパッドで、�
 | 3本 | タップ | 中クリック |
 | 4本 | 左右スワイプ | 操作スペース（デスクトップ）の切り替え |
 | 4本 | 上 / 下スワイプ | Mission Control を開く / 閉じる（下は設定で変更可） |
+
+**iPad では 3 本指のスワイプ**：iPad は 4 本指・5 本指の操作を iPad 自身のジェスチャー（アプリの切り替えなど）に使い、アプリからは止められません。そのため iPad の初期設定では、操作スペースの切り替えと Mission Control を **3 本指のスワイプ** で行います。3 本指のドラッグも一緒に使えます：**素早く払って指を離すとスワイプ、指を置いたまま動かすとドラッグ** です（触れてから 0.3 秒のうちに離したかどうかで見分けます。触れてすぐ動かしたドラッグは、その分だけ動き出しが遅れ、それまでの動きはまとめて届きます。指を置いてひと呼吸おいてから動かせば、待たずにドラッグが始まります）。3 本指のタップは中クリックのままです。設定の「スワイプに使う指」で、iPhone でも 3 本指に、iPad でも 4 本指に変えられます。
 
 拡大表示中は、Mac のポインターが見える位置に表示範囲が自動で付いていきます。ピンチの途中で 2 本の指をそのまま動かすと、表示範囲も動かせます。
 
@@ -171,6 +183,7 @@ iPhone 標準キーボード（日本語変換・音声入力を含む）で入�
 | クリップボードの送受信 | ⚠️ 実装済み・実機で要確認（「アクション」から操作。Mac 側設定で許可が必要。初期値オフ） |
 | ロック画面からの解除 | ⚠️ 試験的に実装。macOS がロック画面への入力を受け付けるかは実機で要確認。受け付けない場合は「解除できませんでした」と表示 |
 | Tailscale 経由（外出先・モバイル通信） | ⚠️ 開発機に Tailscale がないため未確認。同一 LAN・別 Wi-Fi・モバイル回線の 3 パターンで要確認 |
+| iPad で使う（要件の対象外・追加） | ⚠️ iPad mini（第6世代・iPadOS 27.2）の実機で、横向きの表示を画面の取り込みで確認（2026-11-21）：インストール、ペアリング（QR コードの内容を URL で渡す方法）、Tailscale 経由の接続と Mac の映像（幅いっぱい・操作バーは下）、入力バーとキーボード、アクション、メニュー。4 本指のスワイプは iPad 自身のジェスチャーに取られることを利用者が実機で確認したため、iPad の初期設定を 3 本指のスワイプにした。3 本指のスワイプと、スワイプとドラッグの見分け（払って離す／置いたまま動かす）は、単体テストに加えて利用者が実機で動くことを確認（2026-11-21）。**未確認**：そのほかの指での操作（文字入力など）、縦向き、カメラでの QR 読み取り、音声。キーボードを出すと、横向きでは映像が画面の幅の約3分の1まで小さくなる |
 | 外部ディスプレイ出力・ファイル転送・分割表示 | ❌ 初期版の対象外（要件 07「追加」・14・11 に従い未実装） |
 
 ## 既知の制限・注意
@@ -180,13 +193,14 @@ iPhone 標準キーボード（日本語変換・音声入力を含む）で入�
 - **ロック解除**：パスワードは保存しません。iPhone で Face ID 等の本人確認をしてから送ります。
 - **操作スペースの切り替え**は、Mac のキーボードショートカット「左/右の操作スペースに移動」（初期設定で有効）を使います。無効にしている場合は iPhone に警告が出ます。
 - **ヘッドレス**：ディスプレイがつながっていない Mac mini は画面を取得できません。HDMI ダミープラグ等を使ってください。
+- **iPad の 4 本指・5 本指**：iPad 自身のジェスチャーが優先され、アプリには指の動きが届かないことがあります。iPad の設定で 4 本指・5 本指のジェスチャーをオフにしても、iPadOS 26.0〜27.2 では指の動きが横取りされるという報告が Apple の開発者フォーラムにあります（[853481](https://developer.apple.com/forums/thread/853481)、[795102](https://developer.apple.com/forums/thread/795102)。この iPad では未確認）。iPad では 3 本指のスワイプか「アクション」を使ってください。
 - **複数ディスプレイ**：表示中のディスプレイの範囲内でポインターを動かします。メニューから切り替えられます。
 
 ## 開発者向け
 
 ```bash
 xcodegen generate                         # プロジェクト生成
-cd Packages/RemoteCore && swift test      # 共通部分の単体テスト（40件。うち1件は実接続用で通常は省略）
+cd Packages/RemoteCore && swift test      # 共通部分の単体テスト（47件。うち1件は実接続用で通常は省略）
 ```
 
 ### テスト映像モード（画面収録・アクセシビリティの許可なしで動作確認）
@@ -202,3 +216,25 @@ open -n /tmp/DocodemoWorkHost.app --args -testPattern YES -allowLoopback YES -au
 - シミュレータからは `docodemowork://pair?name=Test&addr=127.0.0.1&port=47800&code=123456` を開くとペアリング画面になります。
 - インストール済みの Mac アプリと同じ Mac で並べて試すときは、さらに `-loopbackOnly YES -isolatedData YES` を付けます（127.0.0.1 だけで待ち受け、登録端末も本番とは別の場所に保存するので、本番のペアリング情報に触れません）。
 - 実接続の結合テスト：`DCDW_LIVE_HOST=127.0.0.1 DCDW_LIVE_CODE=123456 swift test --filter LiveHostTests`
+
+### 実機の画面を Mac から確かめる（シミュレータが無いとき）
+
+実機の画面は Mac からタップできないので、Debug ビルドの iPhone・iPad アプリにも、起動引数で切り替える開発用の動作を入れてあります（Release ビルドには含まれません）。Xcode 27 の `devicectl` で起動と画面の取り込みができます。
+
+```bash
+# Debug ビルドを入れる
+xcodebuild -project DocodemoWork.xcodeproj -scheme DocodemoWork -configuration Debug -derivedDataPath build/DerivedData -destination generic/platform=iOS build
+xcrun devicectl device install app --device <端末のUDID> build/DerivedData/Build/Products/Debug-iphoneos/DocodemoWork.app
+
+# Mac の「iPhoneを追加…」の QR コードの中身（docodemowork://pair?...）を渡して起動し、そのまま登録を始める
+xcrun devicectl device process launch --device <端末のUDID> --terminate-existing --payload-url '<QRコードの中身>' -- technology.ansung.DocodemoWork -autoStartPairing YES
+
+# 登録済みの Mac が1台だけなら、起動してすぐつなぐ。-debugShow input｜actions｜menu で、つないだあとにその画面を開く
+xcrun devicectl device process launch --device <端末のUDID> --terminate-existing -- technology.ansung.DocodemoWork -autoConnect YES -debugShow input
+
+# 実機の画面を撮る
+xcrun devicectl device capture screenshot --device <端末のUDID> --destination shot.png
+```
+
+- ふだんの版では、URL から開いた登録は内容を見てから自分で「ペアリングして登録」を押します（知らない相手の URL で勝手に登録が始まらないようにするため）。`-autoStartPairing` はこの確認を飛ばすので、Debug ビルドだけにしています。
+- 確かめ終わったら、Release ビルドを入れ直します（登録した内容は残ります）。

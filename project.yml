@@ -23,7 +23,7 @@ packages:
   RemoteCore:
     path: Packages/RemoteCore
 targets:
-  # iPhone クライアント
+  # iPhone・iPad クライアント
   DocodemoWork:
     type: application
     platform: iOS
@@ -41,14 +41,15 @@ targets:
         INFOPLIST_KEY_CFBundleDisplayName: どこでもワーク
         INFOPLIST_KEY_LSApplicationCategoryType: public.app-category.productivity
         INFOPLIST_KEY_UILaunchScreen_Generation: YES
-        INFOPLIST_KEY_UIApplicationSceneManifest_Generation: YES
         INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone: "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight"
+        # iPad は、画面を分けて使う機能（マルチタスク）に対応するため、4つの向きすべてを許可する
+        INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad: "UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight"
         INFOPLIST_KEY_NSCameraUsageDescription: "MacのペアリングQRコードを読み取るために使用します。"
         INFOPLIST_KEY_NSFaceIDUsageDescription: "Macのロック解除や接続の前に本人確認をするために使用します。"
         INFOPLIST_KEY_NSLocalNetworkUsageDescription: "Tailscale経由で自宅のMacに接続するために使用します。"
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
-        TARGETED_DEVICE_FAMILY: "1"
+        TARGETED_DEVICE_FAMILY: "1,2"
 
   # Mac ホスト（メニューバー常駐）
   DocodemoWorkHost:

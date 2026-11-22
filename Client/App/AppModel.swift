@@ -112,6 +112,18 @@ final class AppModel: ObservableObject {
 }
 
 enum Biometrics {
+    /// この端末での本人確認の呼び名（「Face ID」「Touch ID」。どちらも使えなければ「パスコード」）
+    static var methodName: String {
+        let context = LAContext()
+        guard context.canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: nil) else { return "パスコード" }
+        switch context.biometryType {
+        case .faceID: return "Face ID"
+        case .touchID: return "Touch ID"
+        case .opticID: return "Optic ID"
+        default: return "パスコード"
+        }
+    }
+
     /// Face ID / Touch ID（使えなければ端末のパスコード）で本人確認する
     static func authenticate(reason: String) async -> Bool {
         let context = LAContext()

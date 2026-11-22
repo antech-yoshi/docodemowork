@@ -3,6 +3,7 @@ import SwiftUI
 
 /// 接続中の全画面。縦向きは下に操作バー、横向きは左に操作バーを置き、Mac の映像をできるだけ大きく表示する。
 /// 横向きでは Dynamic Island がある側に映像も操作バーも置かず、反対側の余白は映像に使う。
+/// iPad は横向きでも高さに余裕があるので、どちらの向きでも下に操作バーを置く。
 struct SessionScreen: View {
     @ObservedObject var session: RemoteSession
     let onClose: () -> Void
@@ -62,6 +63,19 @@ struct SessionScreen: View {
         .defersSystemGestures(on: .all)
         .statusBarHidden(true)
         .preferredColorScheme(.dark)
+        #if DEBUG
+        // 動作確認用：起動引数 -debugShow input|actions|menu のときは、つないだあとにその画面を開いておく
+        // （実機の画面はこちらからタップできないので、Mac からの起動だけで各画面の見た目を確かめるため）
+        .task {
+            try? await Task.sleep(for: .seconds(2))
+            switch UserDefaults.standard.string(forKey: "debugShow") {
+            case "input": inputActive = true
+            case "actions": showActions = true
+            case "menu": showMenu = true
+            default: break
+            }
+        }
+        #endif
         .sheet(isPresented: $showMenu) {
             SessionMenuSheet(
                 session: session,

@@ -154,7 +154,7 @@ private struct TailscaleStatusRow: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text(address == nil ? "Tailscaleが未接続です" : "Tailscale 接続中")
                     .font(.subheadline.weight(.semibold))
-                Text(address.map { "このiPhone: \($0)" } ?? "Tailscaleアプリを開いて接続すると、外出先から自宅のMacにつながります。")
+                Text(address.map { "この\(ThisDevice.name): \($0)" } ?? "Tailscaleアプリを開いて接続すると、外出先から自宅のMacにつながります。")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
@@ -168,7 +168,7 @@ private struct EmptyHostsView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             Text("はじめに").font(.headline)
-            StepLine(number: 1, text: "MacとiPhoneの両方でTailscaleにログインして接続します。")
+            StepLine(number: 1, text: "Macと\(ThisDevice.name)の両方でTailscaleにログインして接続します。")
             StepLine(number: 2, text: "Macで「DocodemoWork Host」を起動し、画面収録とアクセシビリティを許可します。")
             StepLine(number: 3, text: "Macのメニューバーから「iPhoneを追加…」を開き、表示されたQRコードを読み取ります。")
             Button(action: onAdd) {

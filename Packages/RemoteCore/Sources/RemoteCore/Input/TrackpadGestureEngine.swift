@@ -61,6 +61,13 @@ public struct TrackpadConfiguration: Equatable, Sendable {
     public var longPressDrag: Bool = true
     public var longPressDuration: TimeInterval = 0.5
     public var threeFingerDrag: Bool = true
+    /// スワイプ（操作スペースの切り替えなど）に使う指の本数の下限。
+    /// 3 にすると3本指の移動もスワイプになり、3本指のドラッグは使えない（macOS の初期設定と同じ分け方）。
+    /// iPad は4本指・5本指の操作を iPad 自身のジェスチャーに使うので、3 を使う。
+    public var swipeFingers: Int = 4
+    /// 3本指をスワイプとドラッグの両方に使うとき（`swipeFingers` が 3 で `threeFingerDrag` もオン）の見分け方。
+    /// 触れてからこの時間のうちに払って指を離せばスワイプ、それより長く触れていればドラッグとして扱う。
+    public var flickMaxDuration: TimeInterval = 0.3
     public var swipeThreshold: Double = 50
     /// 2本指で指の間隔を変えたらピンチ（表示の拡大縮小）として扱う
     public var pinchToZoom: Bool = true
@@ -79,7 +86,8 @@ public struct TrackpadConfiguration: Equatable, Sendable {
 /// - 1本指: 移動＝ポインター移動 / タップ＝左クリック / 長押し＝ボタン押下（動かすとドラッグ）
 /// - 2本指: 移動＝スクロール / 間隔を広げる・狭める＝ピンチ / タップ＝右クリック
 /// - 3本指: 移動＝ドラッグ / タップ＝中クリック
-/// - 4本指: 上下左右スワイプ
+/// - 4本指: 上下左右スワイプ（`swipeFingers` が 3 のときは、3本指の移動もスワイプ。
+///   3本指のドラッグもオンなら、素早く払って離すとスワイプ、触れたまま動かすとドラッグ）
 ///
 /// 指の本数が途中で変わったジェスチャーではクリックを発火させない。
 public final class TrackpadGestureEngine {
@@ -93,6 +101,8 @@ public final class TrackpadGestureEngine {
         case holdDrag
         case scrolling
         case threeFingerDrag
+        /// 3本指が動き出したが、スワイプかドラッグかをまだ決めていない（移動はためておく）
+        case threeFingerUndecided
         case swipe(fired: Bool)
         case pinching
         /// 指が減ったあとの残り。全部離すまで無視する（スクロール終わりのぶれ防止）
@@ -141,7 +151,7 @@ public final class TrackpadGestureEngine {
         case .pinching:
             endPinch()
             startPending(at: time, tapEligible: false)
-        case .holdDrag, .threeFingerDrag, .swipe:
+        case .holdDrag, .threeFingerDrag, .threeFingerUndecided, .swipe:
             break
         }
         if phase == .pending {
@@ -192,6 +202,10 @@ public final class TrackpadGestureEngine {
             emitMove(dx: dx, dy: dy)
         case .scrolling:
             if moved { emitScroll(dx: dx, dy: dy, phase: .changed) }
+        case .threeFingerUndecided:
+            pendingDX += dx
+            pendingDY += dy
+            promoteUndecidedIfDue(at: time)
         case let .swipe(fired):
             guard !fired else { break }
             pendingDX += dx
@@ -209,8 +223,9 @@ public final class TrackpadGestureEngine {
         removeTouches(ids, at: time)
     }
 
-    /// 長押しの判定用。タッチ中は画面更新ごとに呼ぶ。
+    /// 長押しと、3本指のスワイプ／ドラッグの判定用。タッチ中は画面更新ごとに呼ぶ。
     public func tick(at time: TimeInterval) {
+        promoteUndecidedIfDue(at: time)
         guard phase == .pending,
               configuration.longPressDrag,
               touches.count == 1, maxFingers == 1,
@@ -266,20 +281,50 @@ public final class TrackpadGestureEngine {
         case 2:
             phase = .scrolling
             emitScroll(dx: dx, dy: dy, phase: .began)
+        case 3 where configuration.swipeFingers <= 3 && configuration.threeFingerDrag:
+            // スワイプもドラッグも3本指。指を置いてしばらくたってから動かしたなら、すぐドラッグにする
+            if time - gestureStart >= configuration.flickMaxDuration {
+                beginThreeFingerDrag(dx: dx, dy: dy)
+            } else {
+                phase = .threeFingerUndecided
+                pendingDX = dx
+                pendingDY = dy
+            }
+        case 3 where configuration.swipeFingers <= 3:
+            beginSwipe(dx: dx, dy: dy)
         case 3 where configuration.threeFingerDrag:
-            phase = .threeFingerDrag
-            onAction?(.buttonDown(.left))
-            onAction?(.haptic(.dragStart))
-            emitMove(dx: dx, dy: dy)
+            beginThreeFingerDrag(dx: dx, dy: dy)
         case 3:
             phase = .pointing
             emitMove(dx: dx, dy: dy)
         default:
-            phase = .swipe(fired: false)
-            pendingDX = dx
-            pendingDY = dy
-            checkSwipe()
+            beginSwipe(dx: dx, dy: dy)
         }
+    }
+
+    private func beginThreeFingerDrag(dx: Double, dy: Double) {
+        phase = .threeFingerDrag
+        onAction?(.buttonDown(.left))
+        onAction?(.haptic(.dragStart))
+        emitMove(dx: dx, dy: dy)
+    }
+
+    /// 3本指で触れたまま一定の時間がたったら、スワイプではなくドラッグとして始める。
+    /// ボタンを押すのは動き出した場所でなければならないので、それまでの移動は押したあとにまとめて送る。
+    private func promoteUndecidedIfDue(at time: TimeInterval) {
+        guard phase == .threeFingerUndecided, time - gestureStart >= configuration.flickMaxDuration else { return }
+        let dx = pendingDX
+        let dy = pendingDY
+        pendingDX = 0
+        pendingDY = 0
+        beginThreeFingerDrag(dx: dx, dy: dy)
+    }
+
+    private func beginSwipe(dx: Double, dy: Double) {
+        phase = .swipe(fired: false)
+        pendingDX = dx
+        pendingDY = dy
+        checkSwipe()
     }
 
     private func checkSwipe() {
@@ -292,7 +337,7 @@ public final class TrackpadGestureEngine {
             direction = pendingDY > 0 ? .down : .up
         }
         phase = .swipe(fired: true)
-        onAction?(.swipe(fingers: max(4, maxFingers), direction: direction))
+        onAction?(.swipe(fingers: max(min(configuration.swipeFingers, 4), maxFingers), direction: direction))
         onAction?(.haptic(.swipe))
     }
 
@@ -336,6 +381,9 @@ public final class TrackpadGestureEngine {
             }
         case .holdDrag, .threeFingerDrag:
             onAction?(.buttonUp(.left))
+        case .threeFingerUndecided:
+            // 短い時間で払って離した → スワイプ（動きが小さければ何もしない）
+            if time - gestureStart < configuration.flickMaxDuration { checkSwipe() }
         case .scrolling:
             endScroll(at: time, allowFling: true)
         case .pinching:
