@@ -184,12 +184,16 @@ final class RemoteSession: ObservableObject {
     /// 接続中に使う Mac の解像度（nil なら元のまま）。次の接続でも使う。
     @Published private(set) var preferredResolution: DisplayResolution?
     /// ディスプレイをすべて並べて映すか。次の接続でも使う（Mac 側は接続が終わると1枚の表示に戻すため、つなぐたびに頼む）。
+    /// 端末ごと・Mac ごとに覚える（iPhone で並べても、Mac 版や iPad の表示は変わらない）。
     @Published private(set) var prefersAllDisplays = false
 
-    let host: SavedHost
+    /// 接続先の登録内容。接続できたら、Mac が名乗った名前（自分で名前を付けていなければ）と接続先の並びを新しくする。
+    @Published private(set) var host: SavedHost
     let renderer = VideoRenderer()
     let audio = AudioPlayer()
     var onConnected: (() -> Void)?
+    /// 接続できたとき：Mac が名乗った名前と、その前に試して名前が引けなかった接続先（登録内容に書き戻すために知らせる）
+    var onHandshake: ((_ reportedName: String, _ unresolvedAddresses: [String]) -> Void)?
     /// Mac のポインター位置（正規化座標）
     var onCursor: ((CGPoint) -> Void)?
 
@@ -296,12 +300,15 @@ final class RemoteSession: ObservableObject {
                 phase = .connecting
             }
             do {
-                let (framed, outcome) = try await establish()
+                let (framed, outcome, unresolved) = try await establish()
                 guard !Task.isCancelled, !userEnded, !suspended else {
                     framed.cancel()
                     return
                 }
                 attach(framed, channel: outcome.channel)
+                // 名前を Mac が名乗ったものに合わせ、名前が引けなかった接続先は次から後回しにする
+                host.noteConnection(reportedName: outcome.hostName, unresolvedAddresses: unresolved)
+                onHandshake?(outcome.hostName, unresolved)
                 return
             } catch {
                 if Task.isCancelled { return }
@@ -319,10 +326,15 @@ final class RemoteSession: ObservableObject {
         }
     }
 
-    private func establish() async throws -> (FramedConnection, ClientHandshakeOutcome) {
+    /// 登録してある接続先を上から順に試す。つながるまでに、名前が引けなかった接続先も返す。
+    private func establish() async throws -> (FramedConnection, ClientHandshakeOutcome, [String]) {
         var lastError: Error = SessionFailure.unreachable
-        for address in host.addresses {
-            let framed = FramedConnection(host: address, port: host.port, queue: networkQueue)
+        var unresolved: [String] = []
+        let addresses = host.addresses
+        let port = host.port
+        let pinnedHostKey = host.hostPublicKey
+        for address in addresses {
+            let framed = FramedConnection(host: address, port: port, queue: networkQueue)
             framed.start()
             do {
                 try await framed.waitUntilReady(timeout: 8)
@@ -331,13 +343,14 @@ final class RemoteSession: ObservableObject {
                     identity: identity,
                     deviceName: deviceName,
                     deviceModel: deviceModel,
-                    mode: .session(pinnedHostKey: host.hostPublicKey)
+                    mode: .session(pinnedHostKey: pinnedHostKey)
                 )
-                return (framed, outcome)
+                return (framed, outcome, unresolved)
             } catch {
                 framed.cancel()
                 // 認証の失敗は別のアドレスでも同じなので打ち切る
                 if error is HandshakeError { throw error }
+                if (error as? FramedConnectionError)?.isNameResolutionFailure == true { unresolved.append(address) }
                 lastError = error
             }
         }

@@ -48,6 +48,7 @@ final class HostController: ObservableObject {
 
     nonisolated let pairing: PairingManager
     nonisolated let identity: DeviceIdentity
+    /// 操作する側に名乗る名前（製品名）。接続のたびに送り、操作する側は登録してある名前をこれに合わせる。
     nonisolated let hostName: String
     nonisolated let devices = PairedDeviceStore()
     nonisolated let streamer = ScreenStreamer()
@@ -79,7 +80,8 @@ final class HostController: ObservableObject {
         HostSettings.registerDefaults()
         pairing = PairingManager()
         listeningEnabled = HostSettings.listeningEnabled
-        hostName = Host.current().localizedName ?? ProcessInfo.processInfo.hostName
+        // 操作する側の一覧に出る名前。コンピュータ名ではなく製品名（「Mac mini」など）を名乗る
+        hostName = MacModel.productName()
         do {
             identity = try DeviceIdentity.loadOrCreate(keychain: KeychainStore(service: "technology.ansung.DocodemoWorkHost"), account: "host-identity")
         } catch {

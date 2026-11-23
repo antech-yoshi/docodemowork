@@ -8,6 +8,19 @@ public enum FramedConnectionError: Error {
     case failed(NWError)
 }
 
+public extension FramedConnectionError {
+    /// 接続先の名前（MagicDNS 名など）が引けなかったための失敗か
+    var isNameResolutionFailure: Bool {
+        switch self {
+        case let .timedOut(error?), let .failed(error):
+            if case .dns = error { return true }
+            return false
+        default:
+            return false
+        }
+    }
+}
+
 /// TCP 上に「4 バイト長（ビッグエンディアン）+ 本体」のフレームを載せる薄いラッパー。
 /// 状態はすべて `queue` 上で扱う。
 public final class FramedConnection: @unchecked Sendable {

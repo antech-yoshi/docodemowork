@@ -31,12 +31,7 @@ private struct SessionView: View {
 
     init(host: SavedHost, model: AppModel) {
         self.model = model
-        _session = StateObject(wrappedValue: RemoteSession(
-            host: host,
-            identity: model.identity,
-            deviceName: ClientPrefs.deviceName,
-            deviceModel: model.deviceModel
-        ))
+        _session = StateObject(wrappedValue: model.makeSession(for: host))
     }
 
     var body: some View {
@@ -74,8 +69,6 @@ private struct SessionView: View {
         .focusedSceneObject(session)
         .focusedSceneValue(\.unlockSheet, $showUnlock)
         .onAppear {
-            let hostID = session.host.id
-            session.onConnected = { [model] in model.markConnected(hostID) }
             session.connect()
         }
         .onDisappear {

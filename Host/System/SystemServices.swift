@@ -1,6 +1,7 @@
 import AppKit
 import CoreGraphics
 import Foundation
+import IOKit
 import IOKit.pwr_mgt
 import RemoteCore
 import ServiceManagement
@@ -144,6 +145,46 @@ enum DisplayCatalog {
         }
         if Thread.isMainThread { read() } else { DispatchQueue.main.sync(execute: read) }
         return result
+    }
+}
+
+// MARK: - この Mac の名前
+
+enum MacModel {
+    /// iPhone などの一覧に出す、この Mac の名前。「Mac mini」「MacBook Air」のような製品名だけにする。
+    /// 製品名が分からない Mac（古い機種など）では、コンピュータ名を使う。
+    static func productName() -> String {
+        let marketing = marketingName()
+        let identifier = modelIdentifier()
+        // Host.current() は名前の解決で時間がかかることがあるので、製品名が分からないときだけ読む
+        let needsComputerName = HostNaming.productName(marketingName: marketing, modelIdentifier: identifier, computerName: nil) == "Mac"
+        return HostNaming.productName(
+            marketingName: marketing,
+            modelIdentifier: identifier,
+            computerName: needsComputerName ? (Host.current().localizedName ?? ProcessInfo.processInfo.hostName) : nil
+        )
+    }
+
+    /// Apple シリコンの Mac が持っている製品名（例: "Mac mini (M6)"）。Intel の Mac には無い。
+    private static func marketingName() -> String? {
+        let entry = IORegistryEntryFromPath(kIOMainPortDefault, "IODeviceTree:/product")
+        guard entry != MACH_PORT_NULL else { return nil }
+        defer { IOObjectRelease(entry) }
+        guard let data = IORegistryEntryCreateCFProperty(entry, "product-name" as CFString, kCFAllocatorDefault, 0)?
+            .takeRetainedValue() as? Data
+        else { return nil }
+        let name = String(decoding: data.prefix { $0 != 0 }, as: UTF8.self)
+        return name.isEmpty ? nil : name
+    }
+
+    /// 機種の ID（例: "Mac18,5"、"Macmini9,1"）
+    private static func modelIdentifier() -> String? {
+        var size = 0
+        guard sysctlbyname("hw.model", nil, &size, nil, 0) == 0, size > 0 else { return nil }
+        var model = [CChar](repeating: 0, count: size)
+        guard sysctlbyname("hw.model", &model, &size, nil, 0) == 0 else { return nil }
+        let name = String(cString: model)
+        return name.isEmpty ? nil : name
     }
 }
 

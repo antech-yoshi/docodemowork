@@ -9,15 +9,60 @@ import UIKit
 struct SavedHost: Codable, Identifiable, Hashable {
     var id = UUID()
     var name: String
-    /// 接続先候補（MagicDNS 名・Tailscale IP）。上から順に試す。
+    /// 接続先候補（MagicDNS 名・Tailscale IP）。上から順に試す。名前が引けなくなった接続先は後ろへ回す。
     var addresses: [String]
     var port: UInt16
     var hostPublicKey: Data
     var pairedAt = Date()
     var lastConnectedAt: Date?
+    /// 自分で付けた名前か。true でなければ、接続するたびに Mac が名乗る名前（「Mac mini」などの製品名）に合わせる。
+    var hasCustomName: Bool?
+    /// Mac が最後に名乗った名前（自分で名前を付けていても覚えておき、アイコンの出し分けに使う）
+    var reportedName: String?
 
     var primaryAddress: String { addresses.first ?? "-" }
     var fingerprint: String { DeviceIdentity.fingerprint(of: hostPublicKey) }
+
+    /// 一覧に出すアイコン（SF Symbols）。Mac が名乗った製品名で出し分ける。
+    var symbolName: String {
+        let product = reportedName ?? name
+        if product.contains("MacBook") { return "laptopcomputer" }
+        if product.contains("Mac mini") { return "macmini.fill" }
+        if product.contains("Mac Studio") { return "macstudio.fill" }
+        if product.contains("Mac Pro") { return "macpro.gen3.fill" }
+        if product.contains("iMac") { return "desktopcomputer" }
+        return Self.defaultSymbolName
+    }
+
+    #if os(macOS)
+    private static let defaultSymbolName = "desktopcomputer"
+    #else
+    private static let defaultSymbolName = "macmini.fill"
+    #endif
+
+    /// 接続できたときに、Mac が名乗った名前と、名前が引けなかった接続先を反映する。
+    /// 名前は、自分で付けていなければ Mac が名乗った名前にする（Mac を買い替えても古い名前が残らないように）。
+    /// 名前が引けなかった接続先（古くなった MagicDNS 名など）は後ろへ回し、次から先に試さないようにする。
+    mutating func noteConnection(reportedName reported: String, unresolvedAddresses: [String]) {
+        let reported = reported.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !reported.isEmpty {
+            reportedName = reported
+            if hasCustomName != true { name = reported }
+        }
+        addresses = ConnectAddresses.demoting(unresolvedAddresses, in: addresses)
+    }
+
+    /// 編集画面で名前を変えたとき。空にすると「接続するたびに Mac の名前に合わせる」に戻す。
+    mutating func setEditedName(_ edited: String) {
+        let edited = edited.trimmingCharacters(in: .whitespacesAndNewlines)
+        if edited.isEmpty {
+            hasCustomName = nil
+            if let reportedName { name = reportedName }
+        } else if edited != name {
+            name = edited
+            hasCustomName = true
+        }
+    }
 }
 
 @MainActor
@@ -87,6 +132,16 @@ final class AppModel: ObservableObject {
         persist()
     }
 
+    /// 接続のたびに、Mac が名乗った名前と、名前が引けなかった接続先を登録内容に反映する
+    func noteConnection(_ hostID: UUID, reportedName: String, unresolvedAddresses: [String]) {
+        guard let index = hosts.firstIndex(where: { $0.id == hostID }) else { return }
+        var host = hosts[index]
+        host.noteConnection(reportedName: reportedName, unresolvedAddresses: unresolvedAddresses)
+        guard host != hosts[index] else { return }
+        hosts[index] = host
+        persist()
+    }
+
     private func persist() {
         if let data = try? JSONEncoder().encode(hosts) {
             UserDefaults.standard.set(data, forKey: hostsKey)
@@ -95,14 +150,24 @@ final class AppModel: ObservableObject {
 
     // MARK: - 接続
 
+    /// 登録済みの Mac への接続を用意する（接続できたら、最終接続の時刻・Mac の名前・接続先の並びを登録内容に書き戻す）
+    func makeSession(for host: SavedHost) -> RemoteSession {
+        let session = RemoteSession(host: host, identity: identity, deviceName: ClientPrefs.deviceName, deviceModel: deviceModel)
+        let hostID = host.id
+        session.onConnected = { [weak self] in self?.markConnected(hostID) }
+        session.onHandshake = { [weak self] reportedName, unresolvedAddresses in
+            self?.noteConnection(hostID, reportedName: reportedName, unresolvedAddresses: unresolvedAddresses)
+        }
+        return session
+    }
+
     func connect(to host: SavedHost) {
         Task { [weak self] in
             if ClientPrefs.requireBiometrics {
                 guard await Biometrics.authenticate(reason: "「\(host.name)」に接続します") else { return }
             }
             guard let self else { return }
-            let session = RemoteSession(host: host, identity: identity, deviceName: ClientPrefs.deviceName, deviceModel: deviceModel)
-            session.onConnected = { [weak self] in self?.markConnected(host.id) }
+            let session = makeSession(for: host)
             activeSession = session
             session.connect()
         }

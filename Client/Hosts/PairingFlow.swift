@@ -26,7 +26,9 @@ final class PairingFlow: ObservableObject {
         }
     }
 
-    func start(name: String, addresses: [String], port: UInt16, code: String, hostKeyDigest: Data?, model: AppModel) {
+    /// - name: 入力欄の名前。空、または suggestedName（QR コードなどから自動で入った名前）のままなら、
+    ///   自分で付けた名前とはみなさず、接続するたびに Mac が名乗る名前（製品名）に合わせる。
+    func start(name: String, suggestedName: String? = nil, addresses: [String], port: UInt16, code: String, hostKeyDigest: Data?, model: AppModel) {
         task?.cancel()
         verificationCode = nil
         let addresses = addresses.map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
@@ -44,6 +46,7 @@ final class PairingFlow: ObservableObject {
         task = Task { [weak self] in
             guard let self else { return }
             var lastError: Error?
+            var unresolved: [String] = []
             for address in addresses {
                 step = .connecting(address)
                 let framed = FramedConnection(host: address, port: port, queue: queue)
@@ -71,12 +74,18 @@ final class PairingFlow: ObservableObject {
                     )
                     // 登録の確認だけなので、ここでいったん閉じる（一覧から接続する）
                     SecureTransport(connection: framed, channel: outcome.channel).close(reason: .userDisconnect)
-                    let host = SavedHost(
-                        name: name.isEmpty ? outcome.hostName : name,
+                    let reported = outcome.hostName.trimmingCharacters(in: .whitespacesAndNewlines)
+                    let isCustom = !name.isEmpty && name != suggestedName && name != reported
+                    var host = SavedHost(
+                        name: isCustom || reported.isEmpty ? (name.isEmpty ? "Mac" : name) : reported,
                         addresses: addresses,
                         port: port,
-                        hostPublicKey: outcome.hostPublicKey
+                        hostPublicKey: outcome.hostPublicKey,
+                        hasCustomName: isCustom ? true : nil,
+                        reportedName: reported.isEmpty ? nil : reported
                     )
+                    // 名前が引けなかった接続先は、最初から後ろへ回しておく
+                    host.addresses = ConnectAddresses.demoting(unresolved, in: host.addresses)
                     model.save(host)
                     step = .succeeded(host)
                     return
@@ -85,6 +94,7 @@ final class PairingFlow: ObservableObject {
                     if Task.isCancelled { return }
                     lastError = error
                     if error is HandshakeError { break }
+                    if (error as? FramedConnectionError)?.isNameResolutionFailure == true { unresolved.append(address) }
                 }
             }
             let failure = SessionFailure.from(lastError ?? SessionFailure.unreachable, tailscaleUp: TailscaleAddress.primaryLocalAddress() != nil)

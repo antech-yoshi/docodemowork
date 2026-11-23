@@ -11,6 +11,8 @@ struct AddHostSheet: View {
     var link: PairingLink?
 
     @State private var name = ""
+    /// リンクや Tailscale の一覧から自動で入った名前（このままなら、自分で付けた名前とはみなさない）
+    @State private var suggestedName: String?
     @State private var addressText = ""
     @State private var portText = String(RemoteProtocol.defaultPort)
     @State private var code = ""
@@ -22,7 +24,7 @@ struct AddHostSheet: View {
         VStack(spacing: 0) {
             Form {
                 Section {
-                    TextField("名前", text: $name, prompt: Text("例: 自宅のMac mini"))
+                    TextField("名前", text: $name, prompt: Text("空なら接続先の製品名（Mac mini など）"))
                     TextField("接続先", text: $addressText, prompt: Text("Tailscale IP または MagicDNS名"))
                     TextField("ポート", text: $portText)
                     TextField("ペアリングコード", text: $code, prompt: Text("6桁"))
@@ -147,6 +149,7 @@ struct AddHostSheet: View {
 
     private func apply(_ link: PairingLink) {
         name = link.hostName
+        suggestedName = link.hostName
         addressText = link.addresses.joined(separator: ", ")
         portText = String(link.port)
         code = link.code
@@ -154,7 +157,10 @@ struct AddHostSheet: View {
     }
 
     private func apply(_ peer: TailscalePeers.Peer) {
-        if name.trimmingCharacters(in: .whitespaces).isEmpty { name = peer.name }
+        if name.trimmingCharacters(in: .whitespaces).isEmpty {
+            name = peer.name
+            suggestedName = peer.name
+        }
         addressText = peer.addresses.joined(separator: ", ")
     }
 
@@ -173,6 +179,7 @@ struct AddHostSheet: View {
         let addresses = addressText.split(separator: ",").map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
         flow.start(
             name: name.trimmingCharacters(in: .whitespaces),
+            suggestedName: suggestedName,
             addresses: addresses,
             port: UInt16(portText.trimmingCharacters(in: .whitespaces)) ?? RemoteProtocol.defaultPort,
             code: code,

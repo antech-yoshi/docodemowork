@@ -21,6 +21,7 @@ enum ClientPrefs {
         static let fourFingerDownAction = "fourFingerDownAction"
         static let haptics = "haptics"
         static let followPointer = "followPointer"
+        static let quickActionBar = "quickActionBar"
         static let qualityWiFi = "qualityWiFi"
         static let qualityCellular = "qualityCellular"
         static let audioEnabled = "audioEnabled"
@@ -119,6 +120,7 @@ enum ClientPrefs {
             Key.fourFingerDownAction: FourFingerDownAction.closeMissionControl.rawValue,
             Key.haptics: true,
             Key.followPointer: true,
+            Key.quickActionBar: true,
             Key.qualityWiFi: QualityPreset.standard.rawValue,
             Key.qualityCellular: QualityPreset.saver.rawValue,
             Key.audioEnabled: false,
@@ -185,7 +187,7 @@ enum ClientPrefs {
 
     private static func resolutionKey(_ hostID: UUID) -> String { "resolution.\(hostID.uuidString)" }
 
-    /// 接続先のディスプレイをすべて並べて映すか（Mac ごと。Mac 版で選ぶ）
+    /// 接続先のディスプレイをすべて並べて映すか（Mac ごと。この端末で最後に選んだ表示を、次の接続でも使う）
     static func showsAllDisplays(for hostID: UUID) -> Bool {
         d.bool(forKey: allDisplaysKey(hostID))
     }

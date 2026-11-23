@@ -126,7 +126,7 @@ private struct HostRow: View {
 
     var body: some View {
         HStack(spacing: 12) {
-            Image(systemName: "desktopcomputer")
+            Image(systemName: host.symbolName)
                 .font(.title2)
                 .foregroundStyle(Color.accentColor)
                 .frame(width: 32)
@@ -188,11 +188,13 @@ private struct EditHostSheet: View {
     @EnvironmentObject private var model: AppModel
     @Environment(\.dismiss) private var dismiss
     @State private var host: SavedHost
+    @State private var nameText: String
     @State private var addressText: String
     @State private var portText: String
 
     init(host: SavedHost) {
         _host = State(initialValue: host)
+        _nameText = State(initialValue: host.name)
         _addressText = State(initialValue: host.addresses.joined(separator: ", "))
         _portText = State(initialValue: String(host.port))
     }
@@ -200,10 +202,15 @@ private struct EditHostSheet: View {
     var body: some View {
         VStack(spacing: 0) {
             Form {
-                TextField("名前", text: $host.name)
+                TextField("名前", text: $nameText, prompt: Text(host.reportedName ?? "接続先の製品名"))
                 TextField("接続先", text: $addressText)
                 TextField("ポート", text: $portText)
-                Text("接続先はカンマ区切りで複数指定すると、上から順に試します。")
+                Text(host.hasCustomName == true
+                    ? "名前は自分で付けたものを使っています。空にして保存すると、接続するたびに接続先の製品名（Mac mini など）に合わせます。"
+                    : "名前は、接続するたびに接続先の製品名（Mac mini など）に合わせます。別の名前にしたいときは、ここで変えるとその名前のままにします。")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                Text("接続先はカンマ区切りで複数指定すると、上から順に試します。名前が引けなくなった接続先は、接続できたときに後ろへ回します。")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
@@ -214,7 +221,7 @@ private struct EditHostSheet: View {
                     .keyboardShortcut(.cancelAction)
                 Button("保存") { save() }
                     .keyboardShortcut(.defaultAction)
-                    .disabled(addresses.isEmpty || host.name.trimmingCharacters(in: .whitespaces).isEmpty)
+                    .disabled(addresses.isEmpty)
             }
             .padding()
         }
@@ -227,7 +234,7 @@ private struct EditHostSheet: View {
 
     private func save() {
         var updated = host
-        updated.name = host.name.trimmingCharacters(in: .whitespaces)
+        updated.setEditedName(nameText)
         updated.addresses = addresses
         updated.port = UInt16(portText) ?? host.port
         model.save(updated)

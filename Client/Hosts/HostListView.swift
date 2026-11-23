@@ -115,7 +115,7 @@ private struct HostRow: View {
 
     var body: some View {
         HStack(spacing: 14) {
-            Image(systemName: "macmini.fill")
+            Image(systemName: host.symbolName)
                 .font(.title2)
                 .foregroundStyle(Color.accentColor)
                 .frame(width: 44, height: 44)
@@ -202,14 +202,21 @@ struct EditHostView: View {
     @EnvironmentObject private var model: AppModel
     @Environment(\.dismiss) private var dismiss
     @State var host: SavedHost
+    @State private var nameText = ""
     @State private var addressesText = ""
     @State private var portText = ""
 
     var body: some View {
         NavigationStack {
             Form {
-                Section("名前") {
-                    TextField("Mac mini", text: $host.name)
+                Section {
+                    TextField(host.reportedName ?? "Macの製品名", text: $nameText)
+                } header: {
+                    Text("名前")
+                } footer: {
+                    Text(host.hasCustomName == true
+                        ? "自分で付けた名前を使っています。空にして保存すると、接続するたびにMacの製品名（Mac mini など）に合わせます。"
+                        : "接続するたびにMacの製品名（Mac mini など）に合わせます。別の名前にしたいときは、ここで変えるとその名前のままにします。")
                 }
                 Section {
                     TextField("mac-mini.tailxxxx.ts.net, 100.x.y.z", text: $addressesText, axis: .vertical)
@@ -221,7 +228,7 @@ struct EditHostView: View {
                 } header: {
                     Text("接続先")
                 } footer: {
-                    Text("カンマ区切りで複数指定すると、上から順に試します。")
+                    Text("カンマ区切りで複数指定すると、上から順に試します。名前が引けなくなった接続先は、接続できたときに後ろへ回します。")
                 }
                 Section("Macの鍵の指紋") {
                     Text(host.fingerprint).font(.footnote.monospaced())
@@ -238,12 +245,14 @@ struct EditHostView: View {
                         let addresses = addressesText.split(separator: ",").map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
                         if !addresses.isEmpty { host.addresses = addresses }
                         if let port = UInt16(portText) { host.port = port }
+                        host.setEditedName(nameText)
                         model.save(host)
                         dismiss()
                     }
                 }
             }
             .onAppear {
+                nameText = host.name
                 addressesText = host.addresses.joined(separator: ", ")
                 portText = String(host.port)
             }

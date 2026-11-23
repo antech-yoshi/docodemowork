@@ -1,13 +1,14 @@
 import RemoteCore
 import SwiftUI
 
-/// 「メニュー」：画質・音声・解像度・Mac のロック・通信状況・切断（Mac の操作とクリップボードは「アクション」にまとめる）
+/// 「メニュー」：画質・音声・ディスプレイ・解像度・Mac のロック・通信状況・切断（Mac の操作とクリップボードは「アクション」にまとめる）
 struct SessionMenuSheet: View {
     @ObservedObject var session: RemoteSession
     @Binding var fullscreen: Bool
     let onUnlock: () -> Void
     let onDisconnect: () -> Void
     @Environment(\.dismiss) private var dismiss
+    @AppStorage(ClientPrefs.Key.quickActionBar) private var quickActionBar = true
 
     var body: some View {
         NavigationStack {
@@ -22,33 +23,19 @@ struct SessionMenuSheet: View {
                     Toggle(isOn: Binding(get: { session.audioEnabled }, set: { session.setAudioEnabled($0) })) {
                         Label("Macの音を聞く", systemImage: "speaker.wave.2")
                     }
+                    Toggle(isOn: $quickActionBar) {
+                        Label("Macの操作をいつも並べる", systemImage: "rectangle.3.group")
+                    }
                     Toggle(isOn: $fullscreen) {
                         Label("全画面表示", systemImage: "arrow.up.left.and.arrow.down.right")
                     }
                 } header: {
                     Text("表示")
                 } footer: {
-                    Text("いまの回線（\(session.network.displayName)）では「\(session.quality.displayName)」を使います。モバイル通信では通信量節約が初期値です。")
+                    Text("いまの回線（\(session.network.displayName)）では「\(session.quality.displayName)」を使います。モバイル通信では通信量節約が初期値です。「Macの操作をいつも並べる」をオフにすると、Mission Control などのボタンの並びを隠します（「アクション」からは使えます）。")
                 }
 
-                if let displays = session.hostStatus?.displays, displays.count > 1 {
-                    Section("ディスプレイ") {
-                        ForEach(displays) { display in
-                            Button {
-                                session.send(.selectDisplay(display.id))
-                            } label: {
-                                HStack {
-                                    Text(display.name)
-                                    Text("\(display.width)×\(display.height)").foregroundStyle(.secondary)
-                                    Spacer()
-                                    if session.hostStatus?.activeDisplayID == display.id {
-                                        Image(systemName: "checkmark").foregroundStyle(Color.accentColor)
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
+                displaySection
 
                 resolutionSection
 
@@ -92,12 +79,63 @@ struct SessionMenuSheet: View {
         }
     }
 
+    /// ディスプレイの切り替え（2枚以上あるとき）。上や左の操作バーにある番号のボタンと同じ。
+    @ViewBuilder
+    private var displaySection: some View {
+        if let status = session.hostStatus, status.displays.count > 1 {
+            let showsAll = status.showsAllDisplays == true
+            Section {
+                ForEach(Array(status.displays.enumerated()), id: \.element.id) { index, display in
+                    displayRow(selected: !showsAll && status.activeDisplayID == display.id) {
+                        session.selectDisplay(display.id)
+                    } label: {
+                        Text(verbatim: "\(index + 1)：\(display.name)")
+                        // 桁区切り（1,920）を付けずに出す
+                        Text(verbatim: "\(display.width)×\(display.height)").foregroundStyle(.secondary)
+                    }
+                }
+                if status.supports(.allDisplays) {
+                    displayRow(selected: showsAll) {
+                        session.selectAllDisplays()
+                    } label: {
+                        Label("すべて並べて表示", systemImage: "display.2")
+                    }
+                }
+            } header: {
+                Text("ディスプレイ")
+            } footer: {
+                if status.supports(.allDisplays) {
+                    Text("「すべて並べて表示」は、Macの配置どおりに並べて1つの映像にします（ウインドウをディスプレイからディスプレイへ動かせます）。1枚あたりは小さく映るので、ピンチで拡大して使います。選んだ表示は次の接続でも使います。")
+                }
+            }
+        }
+    }
+
+    private func displayRow(selected: Bool, action: @escaping () -> Void, @ViewBuilder label: () -> some View) -> some View {
+        Button {
+            action()
+            Haptics.select()
+        } label: {
+            HStack {
+                label()
+                Spacer()
+                if selected {
+                    Image(systemName: "checkmark").foregroundStyle(Color.accentColor)
+                }
+            }
+        }
+        .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+
     /// 接続中だけ Mac の解像度を下げて、iPhone で文字を大きく見せる（試験的）
     @ViewBuilder
     private var resolutionSection: some View {
         if let status = session.hostStatus {
             Section {
-                if status.supports(.displayResolution), let choice = status.resolution {
+                if status.showsAllDisplays == true {
+                    Text("ディスプレイを並べて表示しているあいだは選べません（下げていた解像度は元に戻します）。")
+                        .foregroundStyle(.secondary)
+                } else if status.supports(.displayResolution), let choice = status.resolution {
                     if choice.options.isEmpty {
                         Text("このディスプレイ（\(choice.original.label)）では、これより下げられる解像度がありません。")
                             .foregroundStyle(.secondary)

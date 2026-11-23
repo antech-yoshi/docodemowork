@@ -1,9 +1,11 @@
 import RemoteCore
 import SwiftUI
 
-/// 接続中の全画面。縦向きは下に操作バー、横向きは左に操作バーを置き、Mac の映像をできるだけ大きく表示する。
-/// 横向きでは Dynamic Island がある側に映像も操作バーも置かず、反対側の余白は映像に使う。
-/// iPad は横向きでも高さに余裕があるので、どちらの向きでも下に操作バーを置く。
+/// 接続中の全画面。Mac の映像をできるだけ大きく表示し、操作は端末の形に合わせて置く。
+/// - iPhone 縦向き：上に接続状態・ディスプレイの切り替え・Mac の操作、下に入力/アクション/メニュー
+/// - iPhone 横向き：左に操作バー（接続状態・ディスプレイ・入力/アクション/メニュー）と Mac の操作の列。
+///   Dynamic Island がある側には映像も操作バーも置かず、反対側の余白は映像に使う
+/// - iPad（幅に余裕があるとき）：上の1本のバーにすべてまとめる。画面を分けて幅が狭いときは iPhone 縦向きと同じ
 struct SessionScreen: View {
     @ObservedObject var session: RemoteSession
     let onClose: () -> Void
@@ -17,17 +19,32 @@ struct SessionScreen: View {
     @State private var showStats = false
     @State private var fullscreen = false
     @State private var keyboardVisible = false
+    /// ×で閉じた警告（接続状態をタップすると再表示する）
+    @State private var dismissedBanners: Set<String> = []
+    /// Mac の操作（Mission Control など）をいつも並べておくか
+    @AppStorage(ClientPrefs.Key.quickActionBar) private var quickActionBar = true
     /// 横向きのとき Dynamic Island（本体上部）が左右どちらにあるか
     @State private var islandSide: IslandSide = .unknown
     /// 画面左端の安全領域の幅（横向きでは Dynamic Island の分。左右同じ値になる）
     @State private var safeLeading: CGFloat = 0
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.verticalSizeClass) private var verticalSizeClass
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
 
     /// iPhone を横に持っているとき（高さ方向が狭い）
     private var isLandscape: Bool { verticalSizeClass == .compact }
 
+    /// iPad のように幅にも高さにも余裕があるとき（上の1本のバーにまとめる）
+    private var isPadLayout: Bool { !isLandscape && horizontalSizeClass == .regular }
+
     private var toolbarVisible: Bool { !fullscreen && !keyboardVisible }
+
+    private var hiddenWarningCount: Int {
+        session.statusBanners.filter { dismissedBanners.contains($0.message) }.count
+    }
+
+    /// Spotlight のあと、続けて検索語を入れられるように入力欄を開く
+    private func openInput() { inputActive = true }
 
     var body: some View {
         // 縦横で並べ方だけを切り替える（AnyLayout なら映像のビューは作り直されない）
@@ -37,24 +54,42 @@ struct SessionScreen: View {
             layout {
                 // 映像の列は常に2番目に置く（向きで並びを変えても作り直されないように）
                 if isLandscape, toolbarVisible {
-                    SideToolbar(session: session, inputActive: $inputActive, showActions: $showActions, showMenu: $showMenu, showStats: $showStats)
-                        // Dynamic Island が右にあるときは、左端の空いた安全領域までバーを寄せる
-                        .padding(.leading, islandSide == .right ? 8 - safeLeading : 0)
-                        .transition(.move(edge: .leading).combined(with: .opacity))
+                    SideToolbar(
+                        session: session, inputActive: $inputActive, showActions: $showActions, showMenu: $showMenu,
+                        showStats: $showStats, showsQuickActions: quickActionBar, onOpenInput: openInput
+                    )
+                    // Dynamic Island が右にあるときは、左端の空いた安全領域までバーを寄せる
+                    .padding(.leading, islandSide == .right ? 8 - safeLeading : 0)
+                    .transition(.move(edge: .leading).combined(with: .opacity))
                 }
                 VStack(spacing: 0) {
+                    // 上の操作は映像に重ねず、自分の場所を取る（Mac のメニューバーを隠さないため）
+                    if isPadLayout, toolbarVisible {
+                        PadTopBar(
+                            session: session, showStats: $showStats, hiddenWarningCount: hiddenWarningCount,
+                            showsQuickActions: quickActionBar,
+                            inputActive: $inputActive, showActions: $showActions, showMenu: $showMenu, onOpenInput: openInput
+                        )
+                        .transition(.move(edge: .top).combined(with: .opacity))
+                    } else if !isLandscape, !isPadLayout, !fullscreen {
+                        // キーボードを出しているあいだも、接続状態とディスプレイの切り替えは残す
+                        PhoneTopBar(
+                            session: session, showStats: $showStats, hiddenWarningCount: hiddenWarningCount,
+                            showsActions: quickActionBar && toolbarVisible, onOpenInput: openInput
+                        )
+                    }
                     contentArea
                     if inputActive {
                         InputBar(session: session, inputState: inputState, isActive: $inputActive, router: router)
                             .transition(.move(edge: .bottom).combined(with: .opacity))
                     }
                 }
-                if !isLandscape, toolbarVisible {
+                if !isLandscape, !isPadLayout, toolbarVisible {
                     SessionToolbar(inputActive: $inputActive, showActions: $showActions, showMenu: $showMenu)
                 }
             }
             if showActions {
-                ActionPanel(session: session, onSpotlight: { inputActive = true }, onClose: { showActions = false })
+                ActionPanel(session: session, onSpotlight: openInput, onClose: { showActions = false })
                     .transition(.opacity)
             }
         }
@@ -64,14 +99,28 @@ struct SessionScreen: View {
         .statusBarHidden(true)
         .preferredColorScheme(.dark)
         #if DEBUG
-        // 動作確認用：起動引数 -debugShow input|actions|menu のときは、つないだあとにその画面を開いておく
-        // （実機の画面はこちらからタップできないので、Mac からの起動だけで各画面の見た目を確かめるため）
+        // 動作確認用：起動引数 -debugShow input|actions|menu|menuLarge|stats|fullscreen のときは、つないだあとにその画面を開いておく。
+        // allDisplays・display1・display2 は、ディスプレイの切り替えボタンを押したのと同じ動きをする
+        // （実機の画面はこちらからタップできないので、Mac からの起動だけで各画面の見た目と動きを確かめるため）
         .task {
-            try? await Task.sleep(for: .seconds(2))
-            switch UserDefaults.standard.string(forKey: "debugShow") {
+            guard let show = UserDefaults.standard.string(forKey: "debugShow") else { return }
+            // Mac の状態が届くまで待つ（最長 20 秒）
+            for _ in 0..<80 where session.hostStatus == nil {
+                try? await Task.sleep(for: .milliseconds(250))
+            }
+            try? await Task.sleep(for: .seconds(1))
+            switch show {
             case "input": inputActive = true
             case "actions": showActions = true
-            case "menu": showMenu = true
+            case "menu", "menuLarge": showMenu = true
+            case "stats": showStats = true
+            case "fullscreen": fullscreen = true
+            case "allDisplays": session.selectAllDisplays()
+            case "display1", "display2", "display3":
+                let index = (Int(show.suffix(1)) ?? 1) - 1
+                if let displays = session.hostStatus?.displays, displays.indices.contains(index) {
+                    session.selectDisplay(displays[index].id)
+                }
             default: break
             }
         }
@@ -89,7 +138,7 @@ struct SessionScreen: View {
                     onClose()
                 }
             )
-            .presentationDetents([.medium, .large])
+            .presentationDetents(menuDetents)
             .presentationDragIndicator(.visible)
         }
         .sheet(isPresented: $showUnlock) {
@@ -117,6 +166,15 @@ struct SessionScreen: View {
         .animation(.easeOut(duration: 0.2), value: fullscreen)
     }
 
+    /// 「メニュー」の高さ。ふだんは半分の高さで開き、引き上げると全体になる
+    private var menuDetents: Set<PresentationDetent> {
+        #if DEBUG
+        // 動作確認用：-debugShow menuLarge のときは、最初から全体の高さで開く（下の方の項目を画面の取り込みで確かめるため）
+        if UserDefaults.standard.string(forKey: "debugShow") == "menuLarge" { return [.large] }
+        #endif
+        return [.medium, .large]
+    }
+
     /// 映像（トラックパッド）と、その上に重ねる状態表示
     private var contentArea: some View {
         ZStack(alignment: .top) {
@@ -125,7 +183,7 @@ struct SessionScreen: View {
             }
             .ignoresSafeArea(edges: canvasIgnoredEdges)
             if !fullscreen {
-                StatusOverlay(session: session, showsPill: !isLandscape, showStats: $showStats, onUnlock: { showUnlock = true })
+                StatusOverlay(session: session, dismissed: $dismissedBanners, showStats: $showStats, onUnlock: { showUnlock = true })
                     .padding(.top, 4)
             } else {
                 HStack {
@@ -181,7 +239,7 @@ enum IslandSide {
     }
 }
 
-/// 縦向きのときの下部の操作バー（アイコンだけ）
+/// iPhone 縦向きのときの下部の操作バー（アイコンだけ）
 struct SessionToolbar: View {
     @Binding var inputActive: Bool
     @Binding var showActions: Bool
@@ -189,9 +247,9 @@ struct SessionToolbar: View {
 
     var body: some View {
         HStack(spacing: 4) {
-            ToolbarIconButton(symbol: "keyboard", label: "入力", selected: inputActive, stretch: true) { inputActive.toggle() }
-            ToolbarIconButton(symbol: "square.grid.2x2", label: "アクション", selected: showActions, stretch: true) { showActions = true }
-            ToolbarIconButton(symbol: "slider.horizontal.3", label: "メニュー", selected: false, stretch: true) { showMenu = true }
+            BarButton(symbol: "keyboard", label: "入力", selected: inputActive, stretch: true) { inputActive.toggle() }
+            BarButton(symbol: "square.grid.2x2", label: "アクション", selected: showActions, stretch: true) { showActions = true }
+            BarButton(symbol: "slider.horizontal.3", label: "メニュー", stretch: true) { showMenu = true }
         }
         .padding(5)
         .glassEffect(.regular, in: .rect(cornerRadius: 24))
@@ -201,16 +259,35 @@ struct SessionToolbar: View {
     }
 }
 
-/// 横向きのときの左側の操作バー（アイコンだけ）。接続状態もここにまとめて、映像の上には重ねない。
+/// iPhone 横向きのときの左側の操作バー（アイコンだけ）。接続状態もここにまとめて、映像の上には重ねない。
+/// 1列目に接続状態・ディスプレイの切り替え・入力/アクション/メニュー、2列目に Mac の操作（Mission Control など）を並べる。
+/// 横向きは映像が上下いっぱいで左右に余りがあるので、上ではなく横に置く（映像がほとんど小さくならない）。
 struct SideToolbar: View {
     @ObservedObject var session: RemoteSession
     @Binding var inputActive: Bool
     @Binding var showActions: Bool
     @Binding var showMenu: Bool
     @Binding var showStats: Bool
+    let showsQuickActions: Bool
+    let onOpenInput: () -> Void
 
     var body: some View {
-        VStack(spacing: 6) {
+        HStack(spacing: 4) {
+            column { mainColumn }
+            if showsQuickActions {
+                column {
+                    QuickActionButtons(session: session, axis: .vertical, onOpenInput: onOpenInput)
+                        .padding(.vertical, 6)
+                        .padding(.horizontal, 3)
+                }
+            }
+        }
+        .padding(.leading, 6)
+        .padding(.trailing, 4)
+    }
+
+    private var mainColumn: some View {
+        VStack(spacing: 4) {
             Button {
                 withAnimation { showStats.toggle() }
             } label: {
@@ -230,40 +307,30 @@ struct SideToolbar: View {
             .accessibilityValue(session.statusLabel)
             .accessibilityHint("通信状況の詳細を表示")
 
+            if session.hasMultipleDisplays {
+                Divider().frame(width: 28)
+                DisplaySwitcher(session: session, axis: .vertical)
+            }
+
             Divider().frame(width: 28)
 
-            ToolbarIconButton(symbol: "keyboard", label: "入力", selected: inputActive) { inputActive.toggle() }
-            ToolbarIconButton(symbol: "square.grid.2x2", label: "アクション", selected: showActions) { showActions = true }
-            ToolbarIconButton(symbol: "slider.horizontal.3", label: "メニュー", selected: false) { showMenu = true }
+            BarButton(symbol: "keyboard", label: "入力", selected: inputActive) { inputActive.toggle() }
+            BarButton(symbol: "square.grid.2x2", label: "アクション", selected: showActions) { showActions = true }
+            BarButton(symbol: "slider.horizontal.3", label: "メニュー") { showMenu = true }
         }
         .padding(.vertical, 8)
-        .padding(.horizontal, 5)
-        .glassEffect(.regular, in: .rect(cornerRadius: 26))
-        .padding(.horizontal, 6)
+        .padding(.horizontal, 4)
     }
-}
 
-private struct ToolbarIconButton: View {
-    let symbol: String
-    let label: String
-    let selected: Bool
-    /// 横に並べるとき（縦向き）は幅いっぱいに広げる
-    var stretch = false
-    let action: () -> Void
-
-    var body: some View {
-        Button(action: action) {
-            Image(systemName: symbol)
-                .font(.system(size: 20, weight: .medium))
-                .frame(width: stretch ? nil : 44, height: 44)
-                .frame(maxWidth: stretch ? .infinity : nil)
-                .foregroundStyle(selected ? Color.accentColor : Color.primary)
-                .background(selected ? Color.accentColor.opacity(0.2) : .clear, in: RoundedRectangle(cornerRadius: 14))
-                .contentShape(Rectangle())
+    /// ガラスの列。高さが足りないとき（小さい iPhone・ディスプレイが3枚以上）は、列の中を縦にスクロールできるようにする
+    private func column<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
+        let content = content()
+        return ViewThatFits(in: .vertical) {
+            content
+            ScrollView(.vertical, showsIndicators: false) { content }
+                .fixedSize(horizontal: true, vertical: false)
         }
-        .buttonStyle(.plain)
-        .accessibilityLabel(label)
-        .accessibilityAddTraits(selected ? .isSelected : [])
+        .glassEffect(.regular, in: .rect(cornerRadius: 26))
     }
 }
 
@@ -297,31 +364,70 @@ extension RemoteSession {
     }
 }
 
-/// 上部の状態表示とお知らせ
+/// 映像の上に重ねる警告（ロック中・権限なしなど）
+struct StatusBanner: Identifiable {
+    enum Action {
+        case unlock
+        case wakeDisplay
+
+        var title: String {
+            switch self {
+            case .unlock: "解除…"
+            case .wakeDisplay: "起こす"
+            }
+        }
+    }
+
+    var symbol: String
+    var message: String
+    var tint: Color
+    var action: Action?
+
+    var id: String { message }
+}
+
+extension RemoteSession {
+    /// いま出すべき警告。×で閉じたものも含む（閉じたかどうかは画面側で覚える）。
+    var statusBanners: [StatusBanner] {
+        guard isConnected, let status = hostStatus else { return [] }
+        var list: [StatusBanner] = []
+        if status.screenLocked {
+            list.append(StatusBanner(symbol: "lock.fill", message: "Macはロックされています。", tint: .orange, action: status.unlockAllowed ? .unlock : nil))
+        } else if status.displayAsleep {
+            list.append(StatusBanner(symbol: "moon.fill", message: "Macのディスプレイがスリープしています。", tint: .orange, action: .wakeDisplay))
+        }
+        if !status.screenRecordingGranted {
+            list.append(StatusBanner(symbol: "rectangle.dashed.badge.record", message: "Macで画面収録が許可されていないため、画面を表示できません（Macのメニューバーの DocodemoWork Host から許可してください）。", tint: .red))
+        }
+        if !status.accessibilityGranted {
+            list.append(StatusBanner(symbol: "hand.raised.slash", message: "Macでアクセシビリティが許可されていないため、操作が届きません（Macのメニューバーの DocodemoWork Host から許可してください）。", tint: .red))
+        }
+        for warning in status.warnings where warning != .sleepNotPrevented {
+            list.append(StatusBanner(symbol: "exclamationmark.triangle.fill", message: warning.message, tint: .yellow))
+        }
+        return list
+    }
+}
+
+/// 映像の上に重ねる、通信状況の詳細・警告・お知らせ（接続状態そのものは、上や左の操作バーに出す）
 struct StatusOverlay: View {
     @ObservedObject var session: RemoteSession
-    /// 横向きでは接続状態を左の操作バーに出すので、上の表示は省く
-    var showsPill = true
+    /// ×で閉じた警告（接続状態をタップすると再表示する）
+    @Binding var dismissed: Set<String>
     @Binding var showStats: Bool
     let onUnlock: () -> Void
-    /// ×で閉じた警告（状態表示をタップすると再表示する）
-    @State private var dismissed: Set<String> = []
 
     var body: some View {
         VStack(spacing: 6) {
-            if showsPill {
-                pill
-            }
-
             if showStats {
                 StatsView(session: session)
                     .transition(.opacity.combined(with: .move(edge: .top)))
             }
 
-            ForEach(banners.filter { !dismissed.contains($0.message) }, id: \.message) { banner in
+            ForEach(session.statusBanners.filter { !dismissed.contains($0.message) }) { banner in
                 BannerView(
                     symbol: banner.symbol, message: banner.message, tint: banner.tint,
-                    actionTitle: banner.actionTitle, action: banner.action,
+                    actionTitle: banner.action?.title, action: banner.action.map { action in { run(action) } },
                     onDismiss: { withAnimation { _ = dismissed.insert(banner.message) } }
                 )
             }
@@ -345,70 +451,11 @@ struct StatusOverlay: View {
         }
     }
 
-    private var pill: some View {
-        Button {
-            withAnimation { showStats.toggle() }
-        } label: {
-            HStack(spacing: 6) {
-                Circle().fill(session.indicatorColor).frame(width: 8, height: 8)
-                Text(session.host.name).font(.caption.weight(.semibold)).lineLimit(1)
-                Text(session.statusLabel).font(.caption).foregroundStyle(.secondary)
-                if hiddenWarningCount > 0 {
-                    Label("\(hiddenWarningCount)", systemImage: "exclamationmark.triangle.fill")
-                        .font(.caption2)
-                        .foregroundStyle(.yellow)
-                        .accessibilityLabel("非表示の警告 \(hiddenWarningCount)件")
-                }
-                if session.audioEnabled {
-                    Image(systemName: "speaker.wave.2.fill").font(.caption2).foregroundStyle(.secondary)
-                }
-            }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 7)
-            .glassEffect(.regular.interactive(), in: .capsule)
+    private func run(_ action: StatusBanner.Action) {
+        switch action {
+        case .unlock: onUnlock()
+        case .wakeDisplay: session.send(.wakeDisplay)
         }
-        .buttonStyle(.plain)
-        .accessibilityHint("通信状況の詳細を表示")
-    }
-
-    private var hiddenWarningCount: Int {
-        banners.filter { dismissed.contains($0.message) }.count
-    }
-
-    private struct Banner {
-        var symbol: String
-        var message: String
-        var tint: Color
-        var actionTitle: String?
-        var action: (() -> Void)?
-    }
-
-    private var banners: [Banner] {
-        guard session.isConnected, let status = session.hostStatus else { return [] }
-        var list: [Banner] = []
-        if status.screenLocked {
-            list.append(Banner(
-                symbol: "lock.fill",
-                message: "Macはロックされています。",
-                tint: .orange,
-                actionTitle: status.unlockAllowed ? "解除…" : nil,
-                action: status.unlockAllowed ? onUnlock : nil
-            ))
-        } else if status.displayAsleep {
-            list.append(Banner(symbol: "moon.fill", message: "Macのディスプレイがスリープしています。", tint: .orange, actionTitle: "起こす") {
-                session.send(.wakeDisplay)
-            })
-        }
-        if !status.screenRecordingGranted {
-            list.append(Banner(symbol: "rectangle.dashed.badge.record", message: "Macで画面収録が許可されていないため、画面を表示できません（Macのメニューバーの DocodemoWork Host から許可してください）。", tint: .red))
-        }
-        if !status.accessibilityGranted {
-            list.append(Banner(symbol: "hand.raised.slash", message: "Macでアクセシビリティが許可されていないため、操作が届きません（Macのメニューバーの DocodemoWork Host から許可してください）。", tint: .red))
-        }
-        for warning in status.warnings where warning != .sleepNotPrevented {
-            list.append(Banner(symbol: "exclamationmark.triangle.fill", message: warning.message, tint: .yellow))
-        }
-        return list
     }
 
     private func symbol(for kind: Notice.Kind) -> String {

@@ -11,6 +11,8 @@ struct AddHostView: View {
     var link: PairingLink?
 
     @State private var name = ""
+    /// QR コードから自動で入った名前（このままなら、自分で付けた名前とはみなさない）
+    @State private var suggestedName: String?
     @State private var addressText = ""
     @State private var portText = String(RemoteProtocol.defaultPort)
     @State private var code = ""
@@ -38,7 +40,7 @@ struct AddHostView: View {
                 }
 
                 Section {
-                    TextField("名前（例: 自宅のMac mini）", text: $name)
+                    TextField("名前（空ならMacの製品名）", text: $name)
                     TextField("Tailscale IP または MagicDNS名", text: $addressText)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
@@ -136,6 +138,7 @@ struct AddHostView: View {
 
     private func apply(_ link: PairingLink) {
         name = link.hostName
+        suggestedName = link.hostName
         addressText = link.addresses.joined(separator: ", ")
         portText = String(link.port)
         code = link.code
@@ -146,6 +149,7 @@ struct AddHostView: View {
         let addresses = addressText.split(separator: ",").map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
         flow.start(
             name: name.trimmingCharacters(in: .whitespaces),
+            suggestedName: suggestedName,
             addresses: addresses,
             port: UInt16(portText) ?? RemoteProtocol.defaultPort,
             code: code,
