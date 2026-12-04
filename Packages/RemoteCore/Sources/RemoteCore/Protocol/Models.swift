@@ -172,14 +172,20 @@ public struct DisplayInfo: Codable, Equatable, Identifiable, Sendable {
     /// ピクセル / ポイント
     public var scale: Double
     public var isMain: Bool
+    /// Mac のディスプレイの配置での左上の位置（ポイント。メインディスプレイの左上が原点。古い Mac 側アプリでは nil）。
+    /// ディスプレイごとのウインドウを、配置と同じ順に並べるのに使う。
+    public var x: Int?
+    public var y: Int?
 
-    public init(id: UInt32, name: String, width: Int, height: Int, scale: Double, isMain: Bool) {
+    public init(id: UInt32, name: String, width: Int, height: Int, scale: Double, isMain: Bool, x: Int? = nil, y: Int? = nil) {
         self.id = id
         self.name = name
         self.width = width
         self.height = height
         self.scale = scale
         self.isMain = isMain
+        self.x = x
+        self.y = y
     }
 }
 
@@ -225,8 +231,11 @@ public struct HostStatus: Codable, Equatable, Sendable {
     public var resolution: ResolutionChoice?
     /// ディスプレイをすべて並べて映しているか（古い Mac 側アプリでは nil）
     public var showsAllDisplays: Bool?
+    /// ディスプレイごとに別の映像を送っているとき：映像の番号（0 から）の順に、映しているディスプレイ。
+    /// 送り始めてから載る（ふだんと、古い Mac 側アプリでは nil）。
+    public var separateDisplayIDs: [UInt32]?
 
-    public init(hostName: String, osVersion: String, screenRecordingGranted: Bool, accessibilityGranted: Bool, screenLocked: Bool, displayAsleep: Bool, displays: [DisplayInfo], activeDisplayID: UInt32?, clipboardAllowed: Bool, unlockAllowed: Bool, warnings: [HostWarning], features: [String]? = nil, resolution: ResolutionChoice? = nil, showsAllDisplays: Bool? = nil) {
+    public init(hostName: String, osVersion: String, screenRecordingGranted: Bool, accessibilityGranted: Bool, screenLocked: Bool, displayAsleep: Bool, displays: [DisplayInfo], activeDisplayID: UInt32?, clipboardAllowed: Bool, unlockAllowed: Bool, warnings: [HostWarning], features: [String]? = nil, resolution: ResolutionChoice? = nil, showsAllDisplays: Bool? = nil, separateDisplayIDs: [UInt32]? = nil) {
         self.hostName = hostName
         self.osVersion = osVersion
         self.screenRecordingGranted = screenRecordingGranted
@@ -241,6 +250,7 @@ public struct HostStatus: Codable, Equatable, Sendable {
         self.features = features
         self.resolution = resolution
         self.showsAllDisplays = showsAllDisplays
+        self.separateDisplayIDs = separateDisplayIDs
     }
 
     public func supports(_ feature: HostFeature) -> Bool {
@@ -255,6 +265,8 @@ public enum HostFeature: String, CaseIterable, Sendable {
     case displayResolution
     /// ディスプレイをすべて並べて映す（ControlMessage.selectAllDisplays）
     case allDisplays
+    /// ディスプレイごとに別の映像を送る（ControlMessage.selectSeparateDisplays と WireMessage.pointerOnDisplay）
+    case separateDisplays
 }
 
 public struct VideoConfig: Codable, Equatable, Sendable {
@@ -265,13 +277,16 @@ public struct VideoConfig: Codable, Equatable, Sendable {
     public var codec: String
     /// H.264 の SPS / PPS（NAL ヘッダ長 4 の AVCC 形式で送る）
     public var parameterSets: [Data]
+    /// 映像の番号。ディスプレイごとに別の映像を送っているときの 1 番以降だけ入る（0 番は nil）
+    public var stream: Int?
 
-    public init(displayID: UInt32, width: Int, height: Int, codec: String = "h264", parameterSets: [Data]) {
+    public init(displayID: UInt32, width: Int, height: Int, codec: String = "h264", parameterSets: [Data], stream: Int? = nil) {
         self.displayID = displayID
         self.width = width
         self.height = height
         self.codec = codec
         self.parameterSets = parameterSets
+        self.stream = stream
     }
 }
 
@@ -297,12 +312,19 @@ public struct VideoFrame: Equatable, Sendable {
     public var isKeyframe: Bool
     /// AVCC（4 バイト長プレフィクス）の NAL ユニット列
     public var data: Data
+    /// 映像の番号（ふだんは 0。ディスプレイごとに別の映像を送っているときは、ディスプレイごとに 0, 1, …）。
+    /// frameNumber は番号をまたいだ通し番号で、受信確認（videoAck）もまとめて数える。
+    public var stream: UInt8
 
-    public init(frameNumber: UInt32, ptsMicros: UInt64, isKeyframe: Bool, data: Data) {
+    /// 映像の番号の上限（フレームの種別のバイトの残り 7 ビットに入れる）
+    public static let maxStream: UInt8 = 127
+
+    public init(frameNumber: UInt32, ptsMicros: UInt64, isKeyframe: Bool, data: Data, stream: UInt8 = 0) {
         self.frameNumber = frameNumber
         self.ptsMicros = ptsMicros
         self.isKeyframe = isKeyframe
         self.data = data
+        self.stream = stream
     }
 }
 

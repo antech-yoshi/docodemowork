@@ -58,12 +58,25 @@ final class VideoRenderer: @unchecked Sendable {
         }
     }
 
-    /// アプリ復帰時など、デコーダーの状態が失われたとき
-    func reset() {
+    /// アプリ復帰時など、デコーダーの状態が失われたとき。
+    /// requestsKeyframe が false のときは頼まずに、次のキーフレームが届くのを待つ（新しい映像が始まると分かっているとき）。
+    func reset(requestsKeyframe: Bool = true) {
         queue.async { [self] in
             displayLayer.sampleBufferRenderer.flush(removingDisplayedImage: false, completionHandler: nil)
             waitingForKeyframe = true
-            requestKeyframe(force: true)
+            if requestsKeyframe { requestKeyframe(force: true) }
+        }
+    }
+
+    /// 映さなくなった映像の最後の画面を消し、次の設定が届くまで何も映さない
+    /// （次に映すとき、古い画面が一瞬出ないように。大きさも次の設定で知らせ直す）
+    func clear() {
+        queue.async { [self] in
+            displayLayer.sampleBufferRenderer.flush(removingDisplayedImage: true, completionHandler: nil)
+            format = nil
+            waitingForKeyframe = true
+            // 切り替えの途中で届く残りのフレームのために、キーフレームを頼み直さない
+            lastKeyframeRequest = CACurrentMediaTime() + 2
         }
     }
 

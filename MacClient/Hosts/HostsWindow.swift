@@ -97,6 +97,7 @@ struct HostsWindow: View {
         }
         guard MacTestHooks.autoConnect, !autoConnected, adding == nil, let host = model.hosts.first else { return }
         autoConnected = true
+        if let layout = MacTestHooks.layout { ClientPrefs.setDisplayLayout(layout, for: host.id) }
         connect(host)
     }
     #endif

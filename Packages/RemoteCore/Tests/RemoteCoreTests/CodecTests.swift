@@ -43,9 +43,18 @@ final class CodecTests: XCTestCase {
             current: DisplayResolution(width: 1280, height: 720)
         )
         newerStatus.showsAllDisplays = true
+        // ディスプレイごとに別の映像を送っているとき
+        var separateStatus = status
+        separateStatus.displays = [
+            DisplayInfo(id: 1, name: "Studio Display", width: 2560, height: 1440, scale: 2, isMain: true, x: 0, y: 0),
+            DisplayInfo(id: 2, name: "Second", width: 1920, height: 1080, scale: 1, isMain: false, x: -1920, y: 180),
+        ]
+        separateStatus.features = HostFeature.allCases.map(\.rawValue)
+        separateStatus.separateDisplayIDs = [2, 1]
         let messages: [WireMessage] = [
             .pointerMove(dx: 1.25, dy: -3.5),
             .pointerAbsolute(x: 0.5, y: 0.25),
+            .pointerOnDisplay(displayID: 4_000_000_001, x: 0.75, y: 0.125),
             .mouseButton(.right, isDown: true, modifiers: [.command, .shift]),
             .scroll(dx: 0, dy: 12.5, phase: .began),
             .key(code: MacKey.c, isDown: false, modifiers: .command),
@@ -54,6 +63,8 @@ final class CodecTests: XCTestCase {
             .pong(sequence: 7, time: 123_456_789),
             .cursor(x: 0.1, y: 0.9),
             .videoFrame(VideoFrame(frameNumber: 3, ptsMicros: 99, isKeyframe: true, data: Data(repeating: 7, count: 1000))),
+            .videoFrame(VideoFrame(frameNumber: 4, ptsMicros: 100, isKeyframe: true, data: Data(repeating: 8, count: 10), stream: 1)),
+            .videoFrame(VideoFrame(frameNumber: 5, ptsMicros: 101, isKeyframe: false, data: Data(repeating: 9, count: 10), stream: 5)),
             .audioPacket(AudioPacket(sequence: 5, ptsMicros: 77, data: Data([1, 2, 3]))),
             .control(.text("こんにちは")),
             .control(.keyCombo(KeyCombo(keyCode: MacKey.v, modifiers: .command))),
@@ -72,6 +83,10 @@ final class CodecTests: XCTestCase {
             .control(.setResolution(nil)),
             .control(.selectAllDisplays),
             .control(.hostStatus(newerStatus)),
+            .control(.selectSeparateDisplays(primary: nil)),
+            .control(.selectSeparateDisplays(primary: 2)),
+            .control(.hostStatus(separateStatus)),
+            .control(.videoConfig(VideoConfig(displayID: 2, width: 1920, height: 1080, parameterSets: [Data([0x67, 1]), Data([0x68, 2])], stream: 1))),
         ]
         for message in messages {
             let decoded = try WireMessage.decode(try message.encode())
@@ -90,9 +105,55 @@ final class CodecTests: XCTestCase {
         XCTAssertNil(status.features)
         XCTAssertNil(status.resolution)
         XCTAssertNil(status.showsAllDisplays)
+        XCTAssertNil(status.separateDisplayIDs)
+        XCTAssertFalse(status.supports(.separateDisplays))
         XCTAssertFalse(status.supports(.maximizeWindow))
         XCTAssertFalse(status.supports(.displayResolution))
         XCTAssertFalse(status.supports(.allDisplays))
+    }
+
+    /// 映像の番号は、フレームの種別のバイトの空いていたビットに入れる。番号を知らない版とも読み書きできる。
+    func testVideoStreamIndexSharesTheFlagsByte() throws {
+        let payload = Data([0xAA, 0xBB])
+        // 以前の版が送るフレーム（種別のバイトは 0 か 1）は、映像 0 番として読める
+        var old = ByteWriter(capacity: 16)
+        old.u8(0x20)
+        old.u32(9)
+        old.u64(1234)
+        old.u8(1)
+        old.raw(payload)
+        XCTAssertEqual(
+            try WireMessage.decode(old.data),
+            .videoFrame(VideoFrame(frameNumber: 9, ptsMicros: 1234, isKeyframe: true, data: payload, stream: 0))
+        )
+        // 映像 0 番のフレームは、以前の版と同じバイト列になる
+        XCTAssertEqual(try WireMessage.videoFrame(VideoFrame(frameNumber: 9, ptsMicros: 1234, isKeyframe: true, data: payload)).encode(), old.data)
+        // 番号つきのフレームでも、以前の版が見るビット（キーフレームかどうか）はそのまま
+        for (stream, keyframe) in [(UInt8(1), true), (1, false), (3, true), (127, false)] {
+            let encoded = try WireMessage.videoFrame(VideoFrame(frameNumber: 1, ptsMicros: 2, isKeyframe: keyframe, data: payload, stream: stream)).encode()
+            let flags = encoded[encoded.startIndex + 13]
+            XCTAssertEqual(flags & 1 == 1, keyframe)
+            XCTAssertEqual(flags >> 1, stream)
+        }
+        // 入りきらない番号は上限に丸める（キーフレームのビットを壊さない）
+        let clamped = try WireMessage.decode(try WireMessage.videoFrame(VideoFrame(frameNumber: 1, ptsMicros: 2, isKeyframe: false, data: payload, stream: 200)).encode())
+        XCTAssertEqual(clamped, .videoFrame(VideoFrame(frameNumber: 1, ptsMicros: 2, isKeyframe: false, data: payload, stream: 127)))
+    }
+
+    /// 映像 0 番の設定と、位置を持たないディスプレイの情報は、以前の版と同じ JSON になる（増えた項目は nil のとき書き出さない）
+    func testAddedFieldsAreOmittedWhenUnused() throws {
+        let encoder = JSONEncoder()
+        let config = String(decoding: try encoder.encode(VideoConfig(displayID: 1, width: 2, height: 2, parameterSets: [])), as: UTF8.self)
+        XCTAssertFalse(config.contains("stream"))
+        let display = String(decoding: try encoder.encode(DisplayInfo(id: 1, name: "A", width: 2, height: 2, scale: 1, isMain: true)), as: UTF8.self)
+        XCTAssertFalse(display.contains("\"x\""))
+        XCTAssertFalse(display.contains("\"y\""))
+        // 以前の版が送る設定・ディスプレイの情報も読める
+        let oldConfig = try JSONDecoder().decode(VideoConfig.self, from: Data(#"{"displayID":1,"width":2,"height":2,"codec":"h264","parameterSets":[]}"#.utf8))
+        XCTAssertNil(oldConfig.stream)
+        let oldDisplay = try JSONDecoder().decode(DisplayInfo.self, from: Data(#"{"id":1,"name":"A","width":2,"height":2,"scale":1,"isMain":true}"#.utf8))
+        XCTAssertNil(oldDisplay.x)
+        XCTAssertNil(oldDisplay.y)
     }
 
     func testUnknownTypeIsRejected() {

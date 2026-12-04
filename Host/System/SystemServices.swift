@@ -129,7 +129,9 @@ enum DisplayCatalog {
                 width: Int(bounds.width),
                 height: Int(bounds.height),
                 scale: max(1, scale),
-                isMain: CGDisplayIsMain(id) != 0
+                isMain: CGDisplayIsMain(id) != 0,
+                x: Int(bounds.minX),
+                y: Int(bounds.minY)
             )
         }
     }

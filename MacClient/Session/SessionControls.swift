@@ -3,21 +3,33 @@ import RemoteCore
 import SwiftUI
 
 /// 接続先のディスプレイを、番号つきのディスプレイのボタンで1回押すだけで切り替える（ディスプレイが2枚以上のときだけ出す）。
-/// 最後の「並べる」ボタンで、すべてのディスプレイを配置どおりに並べて映す（ウインドウをディスプレイ間で動かせる）。
+/// 「並べる」ボタンで、すべてのディスプレイを配置どおりに1つのウインドウへ並べて映す。
+/// 「分ける」ボタンで、ディスプレイごとにウインドウを分けて映す（それぞれ1枚ぶんの大きさ。もう一度押すと1つのウインドウに戻る）。
+/// 分けているあいだの番号のボタンは、そのディスプレイのウインドウを前に出す。
 struct DisplaySwitcher: View {
     @ObservedObject var session: RemoteSession
+    /// 同じ接続のウインドウたちと、このウインドウが映している映像の番号（ウインドウを分けているときに使う）
+    let screens: ScreenGroup
+    let stream: Int
 
     var body: some View {
         if let status = session.hostStatus, status.displays.count > 1 {
             let showsAll = status.showsAllDisplays == true
+            let separate = session.separateDisplays
             HStack(spacing: 4) {
                 ForEach(Array(status.displays.enumerated()), id: \.element.id) { index, display in
-                    let active = !showsAll && status.activeDisplayID == display.id
+                    let name = "ディスプレイ\(index + 1)：\(display.name)（\(display.width)×\(display.height)）"
+                    // 分けているあいだは、このウインドウが映しているディスプレイに印を付ける
+                    let shownHere = separate.map { $0.indices.contains(stream) && $0[stream] == display.id }
                     switcherButton(
-                        active: active,
-                        help: "ディスプレイ\(index + 1)：\(display.name)（\(display.width)×\(display.height)）"
+                        active: shownHere ?? (!showsAll && status.activeDisplayID == display.id),
+                        help: separate == nil ? name : "\(name)のウインドウを前に出す"
                     ) {
-                        session.selectDisplay(display.id)
+                        if separate == nil {
+                            session.selectDisplay(display.id)
+                        } else {
+                            screens.focus(displayID: display.id)
+                        }
                     } icon: {
                         ZStack {
                             Image(systemName: "display")
@@ -30,11 +42,32 @@ struct DisplaySwitcher: View {
                     }
                 }
                 if status.supports(.allDisplays) {
-                    switcherButton(active: showsAll, help: "すべてのディスプレイを並べて表示（ウインドウをディスプレイ間で動かせます）") {
+                    switcherButton(
+                        active: showsAll && separate == nil,
+                        help: "すべてのディスプレイを1つのウインドウに並べて表示（ウインドウをディスプレイ間で動かせます）"
+                    ) {
                         session.selectAllDisplays()
                     } icon: {
                         Image(systemName: "display.2")
                             .font(.system(size: 16))
+                    }
+                }
+                if status.supports(.separateDisplays) {
+                    switcherButton(
+                        active: separate != nil,
+                        pressesWhenActive: true,
+                        help: separate == nil
+                            ? "ディスプレイごとにウインドウを分けて表示（それぞれを1枚ぶんの大きさで映します。ウインドウをまたいでドラッグできます）"
+                            : "ウインドウを分けるのをやめて、1つのウインドウに戻す"
+                    ) {
+                        if separate == nil {
+                            session.selectSeparateDisplays()
+                        } else {
+                            session.leaveSeparateDisplays()
+                        }
+                    } icon: {
+                        Image(systemName: "rectangle.on.rectangle")
+                            .font(.system(size: 15))
                     }
                 }
             }
@@ -42,9 +75,12 @@ struct DisplaySwitcher: View {
         }
     }
 
-    private func switcherButton(active: Bool, help: String, action: @escaping () -> Void, @ViewBuilder icon: () -> some View) -> some View {
+    /// - Parameter pressesWhenActive: 選ばれているときに押しても action を呼ぶか（押すたびに入・切を切り替えるボタン）
+    private func switcherButton(
+        active: Bool, pressesWhenActive: Bool = false, help: String, action: @escaping () -> Void, @ViewBuilder icon: () -> some View
+    ) -> some View {
         Button {
-            if !active { action() }
+            if !active || pressesWhenActive { action() }
         } label: {
             icon()
                 .foregroundStyle(active ? Color.accentColor : Color.primary)
@@ -96,6 +132,10 @@ struct ZoomIndicator: View {
 struct SessionControlBar: View {
     @ObservedObject var session: RemoteSession
     @ObservedObject var zoom: ScreenZoom
+    let screens: ScreenGroup
+    let stream: Int
+    /// ウインドウの名前（ウインドウを分けているあいだは、ディスプレイの番号つき）
+    let title: String
     let isFullScreen: Bool
     let onUnlock: () -> Void
     let onDisconnect: () -> Void
@@ -105,14 +145,14 @@ struct SessionControlBar: View {
     var body: some View {
         HStack(spacing: 12) {
             if isFullScreen {
-                StatsButton(session: session)
-                Text(session.host.name)
+                StatsButton(session: session, stream: stream)
+                Text(title)
                     .font(.headline)
                     .lineLimit(1)
                     .fixedSize()
                 if session.hostStatus.map({ $0.displays.count > 1 }) == true {
                     Divider().frame(height: 20)
-                    DisplaySwitcher(session: session)
+                    DisplaySwitcher(session: session, screens: screens, stream: stream)
                 }
                 ZoomIndicator(zoom: zoom)
                 Divider().frame(height: 20)

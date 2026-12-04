@@ -110,18 +110,34 @@ struct ViewMenuContent: View {
             if let status = session.hostStatus {
                 if status.displays.count > 1 {
                     let showsAll = status.showsAllDisplays == true
+                    let separate = session.separateDisplays != nil
                     Menu("ディスプレイ") {
                         ForEach(Array(status.displays.enumerated()), id: \.element.id) { index, display in
                             Toggle("\(index + 1)：\(display.name)（\(display.width)×\(display.height)）", isOn: Binding(
-                                get: { !showsAll && status.activeDisplayID == display.id },
-                                set: { if $0 { session.selectDisplay(display.id) } }
+                                get: { !showsAll && !separate && status.activeDisplayID == display.id },
+                                set: { _ in
+                                    if separate {
+                                        // ウインドウを分けているあいだは、そのディスプレイのウインドウを前に出す
+                                        SessionDirectory.shared.entries[session.host.id]?.screens.focus(displayID: display.id)
+                                    } else {
+                                        session.selectDisplay(display.id)
+                                    }
+                                }
                             ))
                         }
-                        if status.supports(.allDisplays) {
+                        if status.supports(.allDisplays) || status.supports(.separateDisplays) {
                             Divider()
+                        }
+                        if status.supports(.allDisplays) {
                             Toggle("すべて並べて表示", isOn: Binding(
-                                get: { showsAll },
+                                get: { showsAll && !separate },
                                 set: { if $0 { session.selectAllDisplays() } }
+                            ))
+                        }
+                        if status.supports(.separateDisplays) {
+                            Toggle("ディスプレイごとにウインドウを分ける", isOn: Binding(
+                                get: { separate },
+                                set: { $0 ? session.selectSeparateDisplays() : session.leaveSeparateDisplays() }
                             ))
                         }
                     }

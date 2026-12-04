@@ -187,20 +187,39 @@ enum ClientPrefs {
 
     private static func resolutionKey(_ hostID: UUID) -> String { "resolution.\(hostID.uuidString)" }
 
-    /// 接続先のディスプレイをすべて並べて映すか（Mac ごと。この端末で最後に選んだ表示を、次の接続でも使う）
-    static func showsAllDisplays(for hostID: UUID) -> Bool {
-        d.bool(forKey: allDisplaysKey(hostID))
+    /// 接続先のディスプレイの映し方（Mac ごと。この端末で最後に選んだ表示を、次の接続でも使う）
+    static func displayLayout(for hostID: UUID) -> DisplayLayout {
+        if let layout = d.string(forKey: displayLayoutKey(hostID)).flatMap(DisplayLayout.init(rawValue:)) { return layout }
+        // 以前の版は「並べるかどうか」だけを覚えていた
+        return d.bool(forKey: allDisplaysKey(hostID)) ? .mosaic : .single
     }
 
-    static func setShowsAllDisplays(_ value: Bool, for hostID: UUID) {
-        if value {
-            d.set(true, forKey: allDisplaysKey(hostID))
+    static func setDisplayLayout(_ layout: DisplayLayout, for hostID: UUID) {
+        if layout == .single {
+            d.removeObject(forKey: displayLayoutKey(hostID))
         } else {
-            d.removeObject(forKey: allDisplaysKey(hostID))
+            d.set(layout.rawValue, forKey: displayLayoutKey(hostID))
+        }
+        d.removeObject(forKey: allDisplaysKey(hostID))
+    }
+
+    private static func displayLayoutKey(_ hostID: UUID) -> String { "displayLayout.\(hostID.uuidString)" }
+    private static func allDisplaysKey(_ hostID: UUID) -> String { "allDisplays.\(hostID.uuidString)" }
+
+    /// ディスプレイごとにウインドウを分けるとき、元のウインドウに映すディスプレイ（Mac ごと。つなぐたびに同じ割り当てにする）
+    static func primaryDisplay(for hostID: UUID) -> UInt32? {
+        (d.object(forKey: primaryDisplayKey(hostID)) as? Int).flatMap(UInt32.init(exactly:))
+    }
+
+    static func setPrimaryDisplay(_ displayID: UInt32?, for hostID: UUID) {
+        if let displayID {
+            d.set(Int(displayID), forKey: primaryDisplayKey(hostID))
+        } else {
+            d.removeObject(forKey: primaryDisplayKey(hostID))
         }
     }
 
-    private static func allDisplaysKey(_ hostID: UUID) -> String { "allDisplays.\(hostID.uuidString)" }
+    private static func primaryDisplayKey(_ hostID: UUID) -> String { "primaryDisplay.\(hostID.uuidString)" }
 
     static var shortcutIDs: [String] {
         (d.string(forKey: Key.shortcutIDs) ?? "").split(separator: ",").map(String.init)
@@ -223,6 +242,16 @@ enum ClientPrefs {
         c.pinchToZoom = d.bool(forKey: Key.padPinchZoom)
         return c
     }
+}
+
+/// 接続先のディスプレイ（2枚以上あるとき）の映し方
+enum DisplayLayout: String {
+    /// 1枚のディスプレイだけを映す
+    case single
+    /// すべてのディスプレイを、配置どおりに1枚の映像へ並べる
+    case mosaic
+    /// ディスプレイごとに別の映像にして、ウインドウを分けて映す（Mac 版だけ）
+    case separate
 }
 
 enum NetworkKind: Equatable {

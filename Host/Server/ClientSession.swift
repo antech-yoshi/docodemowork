@@ -117,7 +117,7 @@ final class ClientSession: StreamSink, @unchecked Sendable {
         lock.unlock()
 
         switch message {
-        case .pointerMove, .pointerAbsolute, .mouseButton, .scroll, .key:
+        case .pointerMove, .pointerAbsolute, .pointerOnDisplay, .mouseButton, .scroll, .key:
             onInput?(message)
         case let .videoAck(frameNumber):
             onAck?(frameNumber)

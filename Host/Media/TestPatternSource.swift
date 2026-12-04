@@ -8,12 +8,14 @@ import Foundation
 final class TestPatternSource {
     let width: Int
     let height: Int
-    /// 横に並べる画面の数（「両方のディスプレイ」の再現では 2）
+    /// 横に並べる画面の数（「並べる」表示の再現では 2）
     let columns: Int
+    /// 画面の右上に出す名前（「ディスプレイごとに別の映像」の再現で、どのディスプレイの映像かを見分ける）
+    let label: String?
     private var pool: CVPixelBufferPool?
     private var frameIndex = 0
-    /// 正規化座標のポインター位置（入力の確認用に描く）
-    var cursor = CGPoint(x: 0.5, y: 0.5)
+    /// 正規化座標のポインター位置（入力の確認用に描く）。この映像の上にポインターがいないときは nil
+    var cursor: CGPoint? = CGPoint(x: 0.5, y: 0.5)
     /// 最近受け取った操作（新しい順）
     private(set) var events: [String] = []
 
@@ -22,10 +24,11 @@ final class TestPatternSource {
         if events.count > 6 { events.removeLast(events.count - 6) }
     }
 
-    init(width: Int, height: Int, columns: Int = 1) {
+    init(width: Int, height: Int, columns: Int = 1, label: String? = nil) {
         self.width = width
         self.height = height
         self.columns = max(1, columns)
+        self.label = label
         let attributes: [CFString: Any] = [
             kCVPixelBufferPixelFormatTypeKey: kCVPixelFormatType_32BGRA,
             kCVPixelBufferWidthKey: width,
@@ -82,26 +85,34 @@ final class TestPatternSource {
             }
         }
 
+        if let label {
+            context.setFillColor(CGColor(red: 1, green: 0.8, blue: 0.2, alpha: 0.9))
+            context.fill(CGRect(x: 0, y: h - 8, width: w, height: 8))
+            draw(label, at: CGPoint(x: w - 340, y: 40), size: 40, in: context)
+        }
+
         // 動くバー（フレームが届いているかの確認用）
         let barX = CGFloat(frameIndex * 8 % max(width, 1))
         context.setFillColor(CGColor(red: 0.15, green: 0.39, blue: 0.92, alpha: 1))
         context.fill(CGRect(x: barX, y: h * 0.1, width: 40, height: h * 0.05))
 
         // ポインター位置（CG の座標は下が原点）
-        let px = cursor.x * w
-        let py = (1 - cursor.y) * h
-        context.setFillColor(CGColor(red: 1, green: 1, blue: 1, alpha: 1))
-        context.move(to: CGPoint(x: px, y: py))
-        context.addLine(to: CGPoint(x: px, y: py - 28))
-        context.addLine(to: CGPoint(x: px + 20, y: py - 20))
-        context.closePath()
-        context.fillPath()
+        if let cursor {
+            let px = cursor.x * w
+            let py = (1 - cursor.y) * h
+            context.setFillColor(CGColor(red: 1, green: 1, blue: 1, alpha: 1))
+            context.move(to: CGPoint(x: px, y: py))
+            context.addLine(to: CGPoint(x: px, y: py - 28))
+            context.addLine(to: CGPoint(x: px + 20, y: py - 20))
+            context.closePath()
+            context.fillPath()
+        }
 
         let formatter = DateFormatter()
         formatter.dateFormat = "HH:mm:ss.SSS"
         draw("DocodemoWork テスト映像", at: CGPoint(x: 60, y: h - 120), size: 56, in: context)
         draw("\(formatter.string(from: Date()))  frame \(frameIndex)", at: CGPoint(x: 60, y: h - 200), size: 40, in: context)
-        draw("pointer \(String(format: "%.3f, %.3f", cursor.x, cursor.y))", at: CGPoint(x: 60, y: h - 260), size: 32, in: context)
+        draw(cursor.map { "pointer \(String(format: "%.3f, %.3f", $0.x, $0.y))" } ?? "pointer —（ほかのディスプレイ）", at: CGPoint(x: 60, y: h - 260), size: 32, in: context)
         for (index, event) in events.enumerated() {
             draw(event, at: CGPoint(x: 60, y: h - 340 - CGFloat(index) * 52), size: 36, in: context)
         }

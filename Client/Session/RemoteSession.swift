@@ -14,6 +14,21 @@ struct SessionStats: Equatable {
     var kilobitsPerSecond: Double = 0
     var totalBytes: UInt64 = 0
     var resolution: CGSize?
+    /// 映像 1 番以降のフレーム数と大きさ（ディスプレイごとにウインドウを分けているとき。0 番は上の値）
+    var extraStreams: [Int: StreamStats] = [:]
+
+    struct StreamStats: Equatable {
+        var framesPerSecond: Double = 0
+        var resolution: CGSize?
+    }
+
+    func framesPerSecond(forStream stream: Int) -> Double {
+        stream == 0 ? framesPerSecond : extraStreams[stream]?.framesPerSecond ?? 0
+    }
+
+    func resolution(forStream stream: Int) -> CGSize? {
+        stream == 0 ? resolution : extraStreams[stream]?.resolution
+    }
 
     /// 今の通信速度が 1 時間続いた場合の通信量（MB）
     var megabytesPerHour: Double { kilobitsPerSecond * 3600 / 8 / 1000 }
@@ -81,13 +96,43 @@ final class NetworkMonitor: @unchecked Sendable {
     }
 }
 
+/// 映像の番号ごとの表示先。受信のスレッドからも引けるようにしておく。
+/// 0 番はいつもの映像。1 番以降は、接続先のディスプレイごとにウインドウを分けて映すとき（Mac 版）に足す。
+final class VideoRouter: @unchecked Sendable {
+    private let lock = NSLock()
+    private var renderers: [Int: VideoRenderer]
+
+    init(primary: VideoRenderer) {
+        renderers = [0: primary]
+    }
+
+    func renderer(for stream: Int) -> VideoRenderer? {
+        lock.lock()
+        defer { lock.unlock() }
+        return renderers[stream]
+    }
+
+    func add(_ renderer: VideoRenderer, for stream: Int) {
+        lock.lock()
+        renderers[stream] = renderer
+        lock.unlock()
+    }
+
+    /// 1 番以降の表示先
+    var extras: [VideoRenderer] {
+        lock.lock()
+        defer { lock.unlock() }
+        return renderers.filter { $0.key != 0 }.map(\.value)
+    }
+}
+
 /// 通信路と受信処理。映像・音声はメインスレッドを経由せず直接デコーダーへ渡す。
 final class SessionLink: @unchecked Sendable {
     let transport: SecureTransport
-    private let renderer: VideoRenderer
+    private let router: VideoRouter
     private let audio: AudioPlayer
     private let lock = NSLock()
-    private var frameCount: UInt64 = 0
+    private var frameCounts: [Int: UInt64] = [:]
 
     // いずれもメインスレッドで呼ばれる
     var onControl: ((ControlMessage) -> Void)?
@@ -95,16 +140,17 @@ final class SessionLink: @unchecked Sendable {
     var onRoundTrip: ((Double) -> Void)?
     var onClose: ((Error?) -> Void)?
 
-    init(transport: SecureTransport, renderer: VideoRenderer, audio: AudioPlayer) {
+    init(transport: SecureTransport, router: VideoRouter, audio: AudioPlayer) {
         self.transport = transport
-        self.renderer = renderer
+        self.router = router
         self.audio = audio
     }
 
-    var framesReceived: UInt64 {
+    /// 受け取ったフレームの数（映像の番号ごと）
+    var framesReceived: [Int: UInt64] {
         lock.lock()
         defer { lock.unlock() }
-        return frameCount
+        return frameCounts
     }
 
     func start() {
@@ -122,10 +168,12 @@ final class SessionLink: @unchecked Sendable {
     private func receive(_ message: WireMessage) {
         switch message {
         case let .videoFrame(frame):
-            renderer.enqueue(frame)
+            // 表示先のない番号の映像は捨てる。受信確認はどの映像でも返す（Mac 側は通し番号でまとめて数えている）
+            let stream = Int(frame.stream)
+            router.renderer(for: stream)?.enqueue(frame)
             transport.send(.videoAck(frameNumber: frame.frameNumber))
             lock.lock()
-            frameCount += 1
+            frameCounts[stream, default: 0] += 1
             lock.unlock()
         case let .audioPacket(packet):
             audio.enqueue(packet)
@@ -139,7 +187,7 @@ final class SessionLink: @unchecked Sendable {
         case let .control(control):
             // 映像・音声の設定はフレームと同じ順序で処理する必要がある
             switch control {
-            case let .videoConfig(config): renderer.configure(config)
+            case let .videoConfig(config): router.renderer(for: config.stream ?? 0)?.configure(config)
             case let .audioConfig(config): audio.configure(config)
             default: break
             }
@@ -173,9 +221,19 @@ final class RemoteSession: ObservableObject {
         case ended(String)
     }
 
-    @Published private(set) var phase: Phase = .connecting
+    @Published private(set) var phase: Phase = .connecting {
+        didSet {
+            // 接続が終わったら、ディスプレイごとのウインドウも閉じる（つなぎ直しているあいだは開いたままにする）
+            switch phase {
+            case .failed, .ended: endSeparateDisplays()
+            case .connecting, .connected, .reconnecting, .suspended: break
+            }
+        }
+    }
     @Published private(set) var hostStatus: HostStatus?
     @Published private(set) var videoSize: CGSize?
+    /// 映像 1 番以降の大きさ（ディスプレイごとにウインドウを分けて映しているとき）
+    @Published private(set) var extraVideoSizes: [Int: CGSize] = [:]
     @Published private(set) var stats = SessionStats()
     @Published private(set) var network: NetworkKind = .wifi
     @Published private(set) var quality: QualityPreset = .standard
@@ -183,13 +241,18 @@ final class RemoteSession: ObservableObject {
     @Published private(set) var notices: [SessionNotice] = []
     /// 接続中に使う Mac の解像度（nil なら元のまま）。次の接続でも使う。
     @Published private(set) var preferredResolution: DisplayResolution?
-    /// ディスプレイをすべて並べて映すか。次の接続でも使う（Mac 側は接続が終わると1枚の表示に戻すため、つなぐたびに頼む）。
+    /// 接続先のディスプレイの映し方。次の接続でも使う（Mac 側は接続が終わると1枚の表示に戻すため、つなぐたびに頼む）。
     /// 端末ごと・Mac ごとに覚える（iPhone で並べても、Mac 版や iPad の表示は変わらない）。
-    @Published private(set) var prefersAllDisplays = false
+    @Published private(set) var preferredLayout = DisplayLayout.single
+    /// ディスプレイごとにウインドウを分けて映しているとき（Mac 版）：映像の番号の順に、映しているディスプレイ。
+    /// つなぎ直しているあいだも保つ（ウインドウを開いたままにするため）。ふだんは nil。
+    @Published private(set) var separateDisplays: [UInt32]?
 
     /// 接続先の登録内容。接続できたら、Mac が名乗った名前（自分で名前を付けていなければ）と接続先の並びを新しくする。
     @Published private(set) var host: SavedHost
+    /// いつもの映像（映像 0 番）の表示先
     let renderer = VideoRenderer()
+    private let router: VideoRouter
     let audio = AudioPlayer()
     var onConnected: (() -> Void)?
     /// 接続できたとき：Mac が名乗った名前と、その前に試して名前が引けなかった接続先（登録内容に書き戻すために知らせる）
@@ -212,22 +275,23 @@ final class RemoteSession: ObservableObject {
     private let monitor = NetworkMonitor()
     private var timer: Timer?
     private var pingSequence: UInt32 = 0
-    private var lastSample: (bytes: UInt64, frames: UInt64, time: CFTimeInterval)?
+    private var lastSample: (bytes: UInt64, frames: [Int: UInt64], time: CFTimeInterval)?
     /// この接続で解像度を伝えたディスプレイ（表示するディスプレイが変わったら伝え直す）
     private var resolutionSentFor: UInt32?
-    /// この接続で、並べて映すよう頼んだか
-    private var allDisplaysRequested = false
+    /// この接続で、選んである映し方を頼んだときのディスプレイの組（組が変わったら頼み直す）
+    private var layoutRequestedFor: [UInt32]?
 
     init(host: SavedHost, identity: DeviceIdentity, deviceName: String, deviceModel: String) {
         self.host = host
         self.identity = identity
         self.deviceName = deviceName
         self.deviceModel = deviceModel
+        router = VideoRouter(primary: renderer)
         network = monitor.current
         quality = ClientPrefs.quality(for: network)
         audioEnabled = ClientPrefs.audioEnabled
         preferredResolution = ClientPrefs.resolution(for: host.id)
-        prefersAllDisplays = ClientPrefs.showsAllDisplays(for: host.id)
+        preferredLayout = ClientPrefs.displayLayout(for: host.id)
 
         let linkBox = linkBox
         renderer.onNeedKeyframe = { @Sendable in linkBox.link?.send(.control(.requestKeyframe)) }
@@ -359,7 +423,7 @@ final class RemoteSession: ObservableObject {
 
     private func attach(_ framed: FramedConnection, channel: SecureChannel) {
         let transport = SecureTransport(connection: framed, channel: channel, label: "client.session")
-        let newLink = SessionLink(transport: transport, renderer: renderer, audio: audio)
+        let newLink = SessionLink(transport: transport, router: router, audio: audio)
         newLink.onControl = { [weak self] control in self?.handleControl(control) }
         newLink.onCursor = { [weak self] point in self?.onCursor?(point) }
         newLink.onRoundTrip = { [weak self] rtt in self?.updateRoundTrip(rtt) }
@@ -373,11 +437,13 @@ final class RemoteSession: ObservableObject {
         lastFailure = nil
         lastSample = nil
         resolutionSentFor = nil
-        allDisplaysRequested = false
+        layoutRequestedFor = nil
         newLink.start()
         everConnected = true
         phase = .connected
         renderer.reset()
+        // 1 番以降の映像は、頼み直したあとにキーフレームから届く
+        router.extras.forEach { $0.reset(requestsKeyframe: false) }
         sendStreamSettings()
         startTimer()
         onConnected?()
@@ -429,8 +495,10 @@ final class RemoteSession: ObservableObject {
         switch control {
         case let .hostStatus(status):
             hostStatus = status
-            // 並べて映すときは解像度を伝えない（Mac 側が元に戻す）
-            if !requestAllDisplaysIfPreferred(status) {
+            let layout = requestPreferredLayout(status)
+            updateSeparateDisplays(status, wanted: layout == .separate)
+            // 2枚以上を映すときは解像度を伝えない（Mac 側が元に戻す）
+            if layout == .single {
                 sendPreferredResolution(status)
             }
         case let .clipboardContent(text):
@@ -473,7 +541,14 @@ final class RemoteSession: ObservableObject {
         if let last = lastSample {
             let dt = max(0.001, now - last.time)
             stats.kilobitsPerSecond = Double(bytes &- last.bytes) * 8 / 1000 / dt
-            stats.framesPerSecond = Double(frames &- last.frames) / dt
+            for (stream, count) in frames {
+                let rate = Double(count &- (last.frames[stream] ?? 0)) / dt
+                if stream == 0 {
+                    stats.framesPerSecond = rate
+                } else {
+                    stats.extraStreams[stream, default: SessionStats.StreamStats()].framesPerSecond = rate
+                }
+            }
         }
         stats.totalBytes = bytes
         lastSample = (bytes, frames, now)
@@ -513,35 +588,166 @@ final class RemoteSession: ObservableObject {
         send(.setResolution(resolution))
     }
 
-    /// 1枚のディスプレイを映す（並べる表示をやめる）
+    /// 1枚のディスプレイを映す（並べる表示・ウインドウを分ける表示をやめる）
     func selectDisplay(_ displayID: UInt32) {
-        setPrefersAllDisplays(false)
+        setPreferredLayout(.single)
         send(.selectDisplay(displayID))
     }
 
     /// すべてのディスプレイを Mac の配置どおりに並べて映す
     func selectAllDisplays() {
-        setPrefersAllDisplays(true)
-        allDisplaysRequested = true
+        setPreferredLayout(.mosaic)
+        layoutRequestedFor = hostStatus.map(Self.displaySet)
         send(.selectAllDisplays)
     }
 
-    private func setPrefersAllDisplays(_ value: Bool) {
-        guard prefersAllDisplays != value else { return }
-        prefersAllDisplays = value
-        ClientPrefs.setShowsAllDisplays(value, for: host.id)
-        // 並べる表示のあいだ Mac は解像度を元に戻すので、1枚に戻ったら選んでおいた解像度を伝え直す
-        resolutionSentFor = nil
+    /// ディスプレイごとに別の映像にして、ウインドウを分けて映す（Mac 版）。
+    /// 元のウインドウ（映像 0 番）には、いま映しているディスプレイを映す。
+    func selectSeparateDisplays() {
+        guard let status = hostStatus, status.supports(.separateDisplays), status.displays.count > 1 else { return }
+        setPreferredLayout(.separate)
+        ClientPrefs.setPrimaryDisplay(status.activeDisplayID, for: host.id)
+        requestSeparateDisplays(status)
     }
 
-    /// 並べて映すのを選んでいれば、接続した直後に Mac へ頼む。並べて映す（頼んだ）ときは true。
-    private func requestAllDisplaysIfPreferred(_ status: HostStatus) -> Bool {
-        guard prefersAllDisplays, status.supports(.allDisplays), status.displays.count > 1 else { return false }
-        if status.showsAllDisplays != true, !allDisplaysRequested {
-            allDisplaysRequested = true
-            send(.selectAllDisplays)
+    /// ウインドウを分ける表示をやめて、元のウインドウに映していたディスプレイ1枚に戻す
+    func leaveSeparateDisplays() {
+        guard preferredLayout == .separate else { return }
+        let primary = separateDisplays?.first ?? hostStatus?.separateDisplayIDs?.first ?? hostStatus?.activeDisplayID
+        setPreferredLayout(.single)
+        if let primary { send(.selectDisplay(primary)) }
+    }
+
+    private func setPreferredLayout(_ layout: DisplayLayout) {
+        guard preferredLayout != layout else { return }
+        preferredLayout = layout
+        ClientPrefs.setDisplayLayout(layout, for: host.id)
+        // 2枚以上を映しているあいだ Mac は解像度を元に戻すので、1枚に戻ったら選んでおいた解像度を伝え直す
+        resolutionSentFor = nil
+        layoutRequestedFor = nil
+        if layout != .separate { endSeparateDisplays() }
+    }
+
+    /// 選んである映し方のうち、この Mac・この端末で使えるもの
+    private func effectiveLayout(_ status: HostStatus) -> DisplayLayout {
+        guard status.displays.count > 1 else { return .single }
+        switch preferredLayout {
+        case .single:
+            return .single
+        case .mosaic:
+            return status.supports(.allDisplays) ? .mosaic : .single
+        case .separate:
+            // ウインドウを分けて映せるのは Mac 版だけ
+            #if os(macOS)
+            return status.supports(.separateDisplays) ? .separate : .single
+            #else
+            return .single
+            #endif
         }
-        return true
+    }
+
+    /// 並べる・ウインドウを分ける表示を選んでいれば、接続した直後（と、ディスプレイの組が変わったとき）に Mac へ頼む。
+    /// 頼んだ（頼んである）映し方を返す。
+    private func requestPreferredLayout(_ status: HostStatus) -> DisplayLayout {
+        let layout = effectiveLayout(status)
+        let displays = Self.displaySet(status)
+        let done: Bool
+        switch layout {
+        case .single:
+            // ディスプレイが1枚に減ったあとで増えたときなどに、頼み直せるようにしておく
+            layoutRequestedFor = nil
+            return .single
+        case .mosaic: done = status.showsAllDisplays == true
+        case .separate: done = status.separateDisplayIDs?.sorted() == displays
+        }
+        if !done, layoutRequestedFor != displays {
+            if layout == .mosaic {
+                layoutRequestedFor = displays
+                send(.selectAllDisplays)
+            } else {
+                requestSeparateDisplays(status)
+            }
+        }
+        return layout
+    }
+
+    private static func displaySet(_ status: HostStatus) -> [UInt32] {
+        status.displays.map(\.id).sorted()
+    }
+
+    private func requestSeparateDisplays(_ status: HostStatus) {
+        layoutRequestedFor = Self.displaySet(status)
+        // 届いた映像をすぐ映せるよう、表示先を先に用意しておく
+        ensureRenderers(count: status.displays.count)
+        // 元のウインドウに映すディスプレイは、前に分けたときと同じにする（もう無ければ Mac に任せる）
+        let primary = ClientPrefs.primaryDisplay(for: host.id).flatMap { id in
+            status.displays.contains { $0.id == id } ? id : nil
+        }
+        send(.selectSeparateDisplays(primary: primary))
+    }
+
+    /// Mac がディスプレイごとの映像を送り始めた・やめたのに合わせて、ウインドウを分ける表示を始める・終える
+    private func updateSeparateDisplays(_ status: HostStatus, wanted: Bool) {
+        guard wanted else { return endSeparateDisplays() }
+        // 頼んであるが Mac がまだ切り替えていないあいだ（つなぎ直した直後など）は、いまのままにしておく
+        guard let displays = status.separateDisplayIDs, displays.count > 1 else { return }
+        // 表示先を用意する前に届いた設定とキーフレームは受け取れていないので、送り直してもらう
+        if ensureRenderers(count: displays.count) { send(.requestKeyframe) }
+        if separateDisplays != displays { separateDisplays = displays }
+    }
+
+    private func endSeparateDisplays() {
+        guard separateDisplays != nil || !extraVideoSizes.isEmpty else { return }
+        separateDisplays = nil
+        extraVideoSizes = [:]
+        stats.extraStreams = [:]
+        router.extras.forEach { $0.clear() }
+    }
+
+    // MARK: - 映像の番号ごとの表示先（ディスプレイごとにウインドウを分けて映すとき）
+
+    /// 映像の番号ごとの表示先。1 番以降は、初めて使うときに作る。
+    func renderer(forStream stream: Int) -> VideoRenderer {
+        if stream <= 0 { return renderer }
+        // すでに Mac がこの番号の映像を送っているのに表示先が無かったときは、設定とキーフレームを送り直してもらう
+        if ensureRenderers(count: stream + 1), link != nil,
+           hostStatus?.separateDisplayIDs?.indices.contains(stream) == true {
+            send(.requestKeyframe)
+        }
+        return router.renderer(for: stream) ?? renderer
+    }
+
+    func videoSize(forStream stream: Int) -> CGSize? {
+        stream == 0 ? videoSize : extraVideoSizes[stream]
+    }
+
+    /// 映像 0 番から count−1 番までの表示先を用意する。新しく作ったら true。
+    @discardableResult
+    private func ensureRenderers(count: Int) -> Bool {
+        var created = false
+        for stream in 1..<max(1, min(count, Int(VideoFrame.maxStream) + 1)) where router.renderer(for: stream) == nil {
+            let added = VideoRenderer()
+            let linkBox = linkBox
+            added.onNeedKeyframe = { @Sendable in linkBox.link?.send(.control(.requestKeyframe)) }
+            added.onSizeChange = { [weak self] size in
+                guard let self, separateDisplays != nil || preferredLayout == .separate else { return }
+                extraVideoSizes[stream] = size
+                stats.extraStreams[stream, default: SessionStats.StreamStats()].resolution = size
+            }
+            router.add(added, for: stream)
+            created = true
+        }
+        return created
+    }
+
+    /// 映像（番号 stream）の上の位置へ、接続先のポインターを動かす。x・y は映像の幅・高さに対する割合（左上が原点）。
+    func sendPointer(stream: Int, x: CGFloat, y: CGFloat) {
+        if let displays = hostStatus?.separateDisplayIDs, displays.indices.contains(stream) {
+            // ディスプレイごとの映像では、そのディスプレイの中の位置として送る
+            send(.pointerOnDisplay(displayID: displays[stream], x: Float(x), y: Float(y)))
+        } else if stream == 0 {
+            send(.pointerAbsolute(x: Float(x), y: Float(y)))
+        }
     }
 
     /// 接続した直後と表示するディスプレイが変わったときに、選んでおいた解像度を Mac に伝える。

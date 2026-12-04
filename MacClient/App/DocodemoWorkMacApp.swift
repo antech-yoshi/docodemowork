@@ -38,6 +38,16 @@ struct DocodemoWorkMacApp: App {
         // 前回開いていた接続ウインドウを起動時に勝手に開いて接続しない
         .restorationBehavior(.disabled)
 
+        // 接続先のディスプレイごとにウインドウを分けて映すときの、2枚目以降のウインドウ（接続は元のウインドウのものを使う）
+        WindowGroup("接続", id: WindowID.display, for: DisplayWindowKey.self) { $key in
+            DisplayWindow(key: key)
+                .environmentObject(model)
+                .windowToolbarFullScreenVisibility(.onHover)
+        }
+        .defaultSize(width: 1280, height: 800)
+        .windowToolbarStyle(.unifiedCompact(showsTitle: true))
+        .restorationBehavior(.disabled)
+
         Settings {
             MacSettingsView()
         }
@@ -47,9 +57,18 @@ struct DocodemoWorkMacApp: App {
 enum WindowID {
     static let hosts = "hosts"
     static let session = "session"
+    static let display = "display"
 }
 
 final class MacAppDelegate: NSObject, NSApplicationDelegate {
+    /// 終了の途中か（終了でウインドウが閉じるのを、利用者が閉じたものと取り違えないために見る）
+    @MainActor private(set) static var isTerminating = false
+
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        MainActor.assumeIsolated { Self.isTerminating = true }
+        return .terminateNow
+    }
+
     func applicationWillTerminate(_ notification: Notification) {
         // 接続ウインドウが前面のまま終了しても、このMac全体のショートカットを止めたままにしない
         MainActor.assumeIsolated { GlobalHotKeys.restore() }

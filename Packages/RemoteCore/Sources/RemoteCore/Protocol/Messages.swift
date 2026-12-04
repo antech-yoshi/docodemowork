@@ -12,6 +12,9 @@ public enum ControlMessage: Codable, Equatable, Sendable {
     case selectDisplay(UInt32)
     /// 接続先のディスプレイをすべて、並び順どおりに1枚の映像にする（HostFeature.allDisplays に対応した Mac だけに送る）
     case selectAllDisplays
+    /// 接続先のディスプレイを、1枚ずつ別の映像にして同時に送る（HostFeature.separateDisplays に対応した Mac だけに送る）。
+    /// primary は映像 0 番にするディスプレイ（nil なら、いま映しているディスプレイ）。残りは 1 番から順に並ぶ。
+    case selectSeparateDisplays(primary: UInt32?)
     case requestKeyframe
     /// 2本指スクロールを離したときの速度（pt/秒）。Mac 側で慣性スクロールを生成する。
     case scrollFling(vx: Double, vy: Double)
@@ -46,6 +49,9 @@ public enum WireMessage: Equatable, Sendable {
     case pointerMove(dx: Float, dy: Float)
     /// 表示中ディスプレイ内の正規化座標（0...1）
     case pointerAbsolute(x: Float, y: Float)
+    /// ディスプレイを指定した正規化座標（0...1）。ディスプレイごとに別の映像を送っているあいだだけ使う
+    /// （HostStatus.separateDisplayIDs に載っているディスプレイだけ。それ以外は Mac 側で捨てる）。
+    case pointerOnDisplay(displayID: UInt32, x: Float, y: Float)
     case mouseButton(MouseButton, isDown: Bool, modifiers: KeyModifiers)
     case scroll(dx: Float, dy: Float, phase: ScrollPhase)
     /// macOS の仮想キーコード
@@ -69,6 +75,7 @@ public enum WireMessage: Equatable, Sendable {
         case ping = 0x16
         case pong = 0x17
         case cursor = 0x18
+        case pointerOnDisplay = 0x19
         case videoFrame = 0x20
         case audioPacket = 0x21
     }
@@ -93,6 +100,11 @@ public enum WireMessage: Equatable, Sendable {
             w.f32(dy)
         case let .pointerAbsolute(x, y):
             w.u8(TypeCode.pointerAbsolute.rawValue)
+            w.f32(x)
+            w.f32(y)
+        case let .pointerOnDisplay(displayID, x, y):
+            w.u8(TypeCode.pointerOnDisplay.rawValue)
+            w.u32(displayID)
             w.f32(x)
             w.f32(y)
         case let .mouseButton(button, isDown, modifiers):
@@ -130,7 +142,8 @@ public enum WireMessage: Equatable, Sendable {
             w.u8(TypeCode.videoFrame.rawValue)
             w.u32(frame.frameNumber)
             w.u64(frame.ptsMicros)
-            w.u8(frame.isKeyframe ? 1 : 0)
+            // ビット 0 がキーフレーム、ビット 1〜7 が映像の番号（以前の版はビット 0 だけを読む）
+            w.u8((frame.isKeyframe ? 1 : 0) | (min(frame.stream, VideoFrame.maxStream) << 1))
             w.raw(frame.data)
         case let .audioPacket(packet):
             w = ByteWriter(capacity: packet.data.count + 16)
@@ -153,6 +166,8 @@ public enum WireMessage: Equatable, Sendable {
             return .pointerMove(dx: try r.f32(), dy: try r.f32())
         case .pointerAbsolute:
             return .pointerAbsolute(x: try r.f32(), y: try r.f32())
+        case .pointerOnDisplay:
+            return .pointerOnDisplay(displayID: try r.u32(), x: try r.f32(), y: try r.f32())
         case .mouseButton:
             guard let button = MouseButton(rawValue: try r.u8()) else { throw WireMessageError.invalidPayload }
             return .mouseButton(button, isDown: try r.bool(), modifiers: KeyModifiers(rawValue: try r.u32()))
@@ -175,7 +190,7 @@ public enum WireMessage: Equatable, Sendable {
             let number = try r.u32()
             let pts = try r.u64()
             let flags = try r.u8()
-            return .videoFrame(VideoFrame(frameNumber: number, ptsMicros: pts, isKeyframe: flags & 1 == 1, data: r.rest()))
+            return .videoFrame(VideoFrame(frameNumber: number, ptsMicros: pts, isKeyframe: flags & 1 == 1, data: r.rest(), stream: flags >> 1))
         case .audioPacket:
             let seq = try r.u32()
             let pts = try r.u64()

@@ -109,6 +109,7 @@ final class HostController: ObservableObject {
         }
         injector.displayIDProvider = { @Sendable [streamer] in streamer.activeDisplayID }
         injector.combinedBoundsProvider = { @Sendable [streamer] in streamer.combinedBounds }
+        injector.displayFrameProvider = { @Sendable [streamer] displayID in streamer.separateFrame(of: displayID) }
         injector.onCursorMoved = { @Sendable [weak self] point in
             guard let self else { return }
             currentSession()?.sendCursor(point)
@@ -224,14 +225,18 @@ final class HostController: ObservableObject {
 
     private func makeHostStatus() -> HostStatus {
         let testSize = resolutions.testPatternSize
-        // テスト映像モードでは、ディスプレイの切り替えと「両方のディスプレイ」を試せるよう2枚あることにする
+        // テスト映像モードでは、ディスプレイの切り替え・並べる表示・ディスプレイごとの映像を試せるよう、2枚が横に並んでいることにする
         let displays = HostSettings.testPattern
-            ? [
-                DisplayInfo(id: CGMainDisplayID(), name: "テスト映像", width: testSize.width, height: testSize.height, scale: 1, isMain: true),
-                DisplayInfo(id: CGMainDisplayID() &+ 1000, name: "テスト映像2", width: testSize.width, height: testSize.height, scale: 1, isMain: false),
-            ]
+            ? ScreenStreamer.testDisplayIDs.enumerated().map { index, id in
+                DisplayInfo(
+                    id: id, name: index == 0 ? "テスト映像" : "テスト映像\(index + 1)",
+                    width: testSize.width, height: testSize.height, scale: 1, isMain: index == 0,
+                    x: testSize.width * index, y: 0
+                )
+            }
             : DisplayCatalog.activeDisplays()
         let showsAll = streamer.showsAllDisplays
+        let separate = streamer.separateDisplayIDs
         var warnings: [HostWarning] = []
         if !spacesShortcutsEnabled { warnings.append(.spacesShortcutDisabled) }
         if displays.isEmpty { warnings.append(.noDisplay) }
@@ -253,9 +258,10 @@ final class HostController: ObservableObject {
             unlockAllowed: HostSettings.unlockAllowed,
             warnings: warnings,
             features: HostFeature.allCases.map(\.rawValue),
-            // 並べて映しているあいだは解像度の切り替えを出さない（どのディスプレイの話か分からなくなるため）
-            resolution: showsAll ? nil : resolutions.choice(for: streamer.activeDisplayID),
-            showsAllDisplays: showsAll
+            // 2枚以上を映しているあいだは解像度の切り替えを出さない（どのディスプレイの話か分からなくなるため）
+            resolution: showsAll || separate != nil ? nil : resolutions.choice(for: streamer.activeDisplayID),
+            showsAllDisplays: showsAll,
+            separateDisplayIDs: separate
         )
     }
 
@@ -481,10 +487,14 @@ final class HostController: ObservableObject {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in self?.refreshStatus() }
         case .selectAllDisplays:
             // 解像度を下げていたディスプレイがあれば元に戻してから並べる
-            if resolutions.changedDisplayID != nil, resolutions.restore() {
-                log("Macの解像度を元に戻しました")
-            }
+            restoreResolutionForAllDisplays()
             streamer.selectAll()
+            lastSentStatus = nil
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in self?.refreshStatus() }
+        case let .selectSeparateDisplays(primary):
+            // こちらも、どのディスプレイも元の解像度で映す
+            restoreResolutionForAllDisplays()
+            streamer.selectSeparate(primary: primary)
             lastSentStatus = nil
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in self?.refreshStatus() }
         case .requestKeyframe:
@@ -532,6 +542,13 @@ final class HostController: ObservableObject {
     private func restoreResolution() {
         guard resolutions.restore() else { return }
         resolutionDidChange()
+        log("Macの解像度を元に戻しました")
+    }
+
+    /// 2枚以上を映す表示に切り替える前に、下げていた解像度を元に戻す（このあとすぐ取り込み直すので、ここでは取り込み直さない）
+    private func restoreResolutionForAllDisplays() {
+        guard resolutions.changedDisplayID != nil, resolutions.restore() else { return }
+        if HostSettings.testPattern { streamer.setTestPatternSize(resolutions.testPatternSize) }
         log("Macの解像度を元に戻しました")
     }
 

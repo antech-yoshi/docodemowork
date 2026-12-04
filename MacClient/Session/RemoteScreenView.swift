@@ -22,13 +22,16 @@ final class ScreenZoom: ObservableObject {
 struct RemoteScreen: NSViewRepresentable {
     @ObservedObject var session: RemoteSession
     let zoom: ScreenZoom
+    /// 映す映像の番号（0 がいつもの映像。1 以降は、接続先のディスプレイごとに開いたウインドウ）
+    let stream: Int
+    let screens: ScreenGroup
 
     func makeNSView(context: Context) -> RemoteScreenView {
-        RemoteScreenView(session: session, zoom: zoom)
+        RemoteScreenView(session: session, zoom: zoom, stream: stream, screens: screens)
     }
 
     func updateNSView(_ view: RemoteScreenView, context: Context) {
-        view.videoSize = session.videoSize
+        view.videoSize = session.videoSize(forStream: stream)
         view.isLive = session.isConnected
         view.refreshPointerStyle()
         view.updateCapture()
@@ -37,8 +40,16 @@ struct RemoteScreen: NSViewRepresentable {
 
 /// ポインターは接続先の画面内の位置（正規化座標）で送り、接続先のポインターを手元のポインターに重ねる。
 /// キーは仮想キーコードのまま送るので、日本語入力などは接続先の入力ソースで行われる。
+///
+/// 接続先のディスプレイごとにウインドウを分けて映すときは、ウインドウごとにこの画面を1つずつ置く（映像の番号が違う）。
+/// 同じ接続のウインドウどうしは1つの机のように扱い、ポインターはどのウインドウの上でも届き、
+/// ドラッグは押し始めたウインドウから別のウインドウへ続けられる。
 final class RemoteScreenView: NSView {
+    /// 映している映像の番号
+    let stream: Int
     private weak var session: RemoteSession?
+    /// 同じ接続のウインドウたち
+    private weak var screens: ScreenGroup?
     private let displayLayer: AVSampleBufferDisplayLayer
     private var trackingArea: NSTrackingArea?
     private var keyMonitor: Any?
@@ -47,6 +58,11 @@ final class RemoteScreenView: NSView {
     /// こちらから押下を送ったボタン・キー（離したときに対応する解放だけを送る）
     private var pressedButtons: Set<MouseButton> = []
     private var pressedKeys: Set<UInt16> = []
+    /// ボタンを押したままポインターが同じ接続の別のウインドウの映像へ移ったとき、その画面
+    /// （ドラッグの位置を、そちらの映像の上の位置として送る）
+    private weak var dragScreen: RemoteScreenView?
+    /// キーウインドウでないあいだに、ポインターの形をこちらで変えたか
+    private var changedCursor = false
     private var scrolling = false
     private var swipe = FourFingerSwipeRecognizer()
     /// このMacの Mission Control などのジェスチャーを、前面のときだけ横取りする（試験的）
@@ -55,6 +71,8 @@ final class RemoteScreenView: NSView {
     private var pointerStyle = MacPrefs.pointerStyle
     /// ウインドウの大きさを合わせた映像の縦横比
     private var fittedAspect: CGFloat?
+    /// ウインドウを分けているあいだに最初の映像が届いた（ウインドウの大きさは、まだこの画面では合わせていない）
+    private var fittedWhileSplit = false
 
     /// 映像の表示範囲（ピンチで拡大・縮小、拡大中はポインターを端に寄せると動く）
     private var viewport = ZoomViewport()
@@ -90,6 +108,8 @@ final class RemoteScreenView: NSView {
                 focus()
                 #if DEBUG
                 runInputScriptForTesting()
+                runSplitScriptForTesting()
+                runProbeForTesting()
                 #endif
             } else {
                 forgetPressed()
@@ -98,10 +118,12 @@ final class RemoteScreenView: NSView {
         }
     }
 
-    init(session: RemoteSession, zoom: ScreenZoom) {
+    init(session: RemoteSession, zoom: ScreenZoom, stream: Int, screens: ScreenGroup) {
         self.session = session
         self.zoom = zoom
-        displayLayer = session.renderer.displayLayer
+        self.stream = stream
+        self.screens = screens
+        displayLayer = session.renderer(forStream: stream).displayLayer
         super.init(frame: .zero)
         wantsLayer = true
         layer?.backgroundColor = .black
@@ -126,8 +148,12 @@ final class RemoteScreenView: NSView {
 
     override var acceptsFirstResponder: Bool { true }
 
-    /// ウインドウを前に出すためのクリックは接続先に送らない（うっかり押してしまわないように）
-    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { false }
+    /// ウインドウを前に出すためのクリックは接続先に送らない（うっかり押してしまわないように）。
+    /// 同じ接続のほかのウインドウを使っている最中で、ウインドウを並べて置いてあるときだけは、そのまま送る
+    /// （接続先のディスプレイを行き来するのと同じ）。
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool {
+        screens?.acceptsFirstMouse(for: self) ?? false
+    }
 
     override func layout() {
         super.layout()
@@ -147,7 +173,12 @@ final class RemoteScreenView: NSView {
             self.keyMonitor = nil
         }
         updateCapture()
-        guard let window else { return }
+        guard let window else {
+            screens?.unregister(self)
+            return
+        }
+        // ディスプレイごとのウインドウが、タブとして1つのウインドウにまとめられないようにする
+        window.tabbingMode = .disallowed
 
         // ⌘Q などをこの Mac のメニューより先に受け取るため、ウインドウに届く前のキーを見る
         keyMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .keyUp, .flagsChanged]) { [weak self] event in
@@ -158,8 +189,10 @@ final class RemoteScreenView: NSView {
         // 別のウインドウ・アプリに移るときは、押したままのキー・ボタンを接続先で離す
         observers.append(center.addObserver(forName: NSWindow.didResignKeyNotification, object: window, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated {
-                self?.releaseAll()
-                self?.updateCapture()
+                guard let self else { return }
+                self.screens?.noteResignedKey(self)
+                self.releaseAll()
+                self.updateCapture()
             }
         })
         observers.append(center.addObserver(forName: NSApplication.didResignActiveNotification, object: nil, queue: .main) { [weak self] _ in
@@ -175,6 +208,9 @@ final class RemoteScreenView: NSView {
             }
         })
         focus()
+        screens?.register(self)
+        // 映像の大きさが、ウインドウに入る前に届いていたとき
+        DispatchQueue.main.async { [weak self] in self?.fitWindowToVideo() }
     }
 
     // MARK: - フォーカス・ポインターの形
@@ -214,9 +250,10 @@ final class RemoteScreenView: NSView {
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
         if let trackingArea { removeTrackingArea(trackingArea) }
+        // 同じ接続のほかのウインドウが前面のときも、ポインターの動きを受け取る（接続先へ送るかどうかは acceptsHover で決める）
         let area = NSTrackingArea(
             rect: .zero,
-            options: [.mouseMoved, .mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect],
+            options: [.mouseMoved, .mouseEnteredAndExited, .activeInActiveApp, .inVisibleRect],
             owner: self,
             userInfo: nil
         )
@@ -229,7 +266,27 @@ final class RemoteScreenView: NSView {
     /// 映像が表示されている範囲（縦横比を保って中央に置かれ、拡大中ははみ出す）
     private var videoRect: CGRect { viewport.displayRect }
 
-    private func sendPointer(_ event: NSEvent) {
+    /// このウインドウか、同じ接続のほかのウインドウ（ディスプレイごとに分けたウインドウ）が前面にあるか
+    private var isSessionFrontmost: Bool {
+        guard let window else { return false }
+        if window.isKeyWindow { return true }
+        return NSApp.isActive && screens?.containsKeyWindow == true
+    }
+
+    /// ポインターを動かしただけの位置を接続先へ送るか。
+    /// 同じ接続のほかのウインドウが前面のときも送る（接続先のディスプレイを行き来するように、ウインドウのあいだを動ける）。
+    private func acceptsHover(_ event: NSEvent) -> Bool {
+        guard let window else { return false }
+        if window.isKeyWindow { return true }
+        guard NSApp.isActive, screens?.containsKeyWindow == true else { return false }
+        // 後ろに回っているウインドウでは、ほかのウインドウに隠れていない所だけ
+        let point = (event.window ?? window).convertPoint(toScreen: event.locationInWindow)
+        return NSWindow.windowNumber(at: point, belowWindowWithWindowNumber: 0) == window.windowNumber
+    }
+
+    /// - Parameter dragging: ボタンを押したまま動かしているか（離す瞬間も含む）。省くと、押しているボタンがあるかで決める
+    private func sendPointer(_ event: NSEvent, dragging: Bool? = nil) {
+        if dragging ?? !pressedButtons.isEmpty, routeDrag(event) { return }
         let point = convert(event.locationInWindow, from: nil)
         pointerLocation = point
         sendPointer(at: point)
@@ -242,17 +299,71 @@ final class RemoteScreenView: NSView {
         guard rect.width > 0, rect.height > 0 else { return }
         let position = viewport.normalized(point)
         // NSView は左下が原点、接続先の座標は左上が原点
-        session.send(.pointerAbsolute(x: Float(position.x), y: Float(1 - position.y)))
+        session.sendPointer(stream: stream, x: position.x, y: 1 - position.y)
+    }
+
+    /// ボタンを押したまま、ポインターが同じ接続の別のウインドウの映像の上へ出たら、位置をそのウインドウの映像の上として送る
+    /// （接続先のディスプレイをまたいで、ウインドウやファイルを運べる）。別のウインドウへ送ったら true。
+    ///
+    /// ドラッグのあいだのイベントは、押し始めたウインドウのこの画面に届き続けるので、ここで行き先を選ぶ。
+    private func routeDrag(_ event: NSEvent) -> Bool {
+        guard let screens, screens.hasSeveralWindows, let window = event.window ?? window else {
+            dragScreen = nil
+            return false
+        }
+        let point = window.convertPoint(toScreen: event.locationInWindow)
+        let current = dragScreen ?? self
+        // どの映像の上でもない（タイトルバー・デスクトップ・ほかのアプリの上）あいだは、直前の映像の端にとどめる
+        let target = screens.screen(atScreenPoint: point) ?? current
+        if target !== current {
+            // 入った先のウインドウを前に出して、運んでいるものが見えるようにする
+            // （キー入力を受けるウインドウは、ボタンを離すまで変えない。変えると、押したままのボタンを離してしまう）
+            target.window?.orderFront(nil)
+            if target !== self {
+                pointerLocation = nil
+                stopEdgePan()
+            }
+        }
+        dragScreen = target === self ? nil : target
+        guard target !== self else { return false }
+        target.sendPointer(atScreenPoint: point)
+        return true
+    }
+
+    /// 同じ接続の別のウインドウから続いているドラッグの位置を、この画面の映像の上の位置として送る
+    private func sendPointer(atScreenPoint point: NSPoint) {
+        guard let window else { return }
+        sendPointer(at: convert(window.convertPoint(fromScreen: point), from: nil))
+    }
+
+    /// ドラッグを別のウインドウの上で終えたら、そのウインドウを前面にする（キー入力もそちらで受ける）
+    private func finishDrag() {
+        guard let target = dragScreen else { return }
+        dragScreen = nil
+        target.window?.makeKeyAndOrderFront(nil)
     }
 
     override func mouseExited(with event: NSEvent) {
+        if changedCursor {
+            changedCursor = false
+            if window?.isKeyWindow != true { NSCursor.arrow.set() }
+        }
         // ボタンを押したまま外へ出たとき（ドラッグ）は、外でも位置が届き続ける
         guard pressedButtons.isEmpty else { return }
         pointerLocation = nil
         stopEdgePan()
     }
 
-    override func mouseMoved(with event: NSEvent) { sendPointer(event) }
+    override func mouseMoved(with event: NSEvent) {
+        guard acceptsHover(event) else { return }
+        if window?.isKeyWindow != true {
+            // キーウインドウでないあいだは macOS がポインターの形を合わせないので、こちらで合わせる
+            pointerStyle.cursor.set()
+            changedCursor = true
+        }
+        sendPointer(event)
+    }
+
     override func mouseDragged(with event: NSEvent) { sendPointer(event) }
     override func rightMouseDragged(with event: NSEvent) { sendPointer(event) }
     override func otherMouseDragged(with event: NSEvent) { sendPointer(event) }
@@ -292,8 +403,10 @@ final class RemoteScreenView: NSView {
         } else if pressedButtons.remove(button) == nil {
             return
         }
-        sendPointer(event)
+        // 押した位置は、必ずこの画面の上。離した位置は、ドラッグの続きとして別のウインドウの上のこともある
+        sendPointer(event, dragging: !isDown)
         session.send(.mouseButton(button, isDown: isDown, modifiers: Self.modifiers(of: event)))
+        if !isDown, pressedButtons.isEmpty { finishDrag() }
     }
 
     private func sendCombo(_ combo: KeyCombo) {
@@ -410,7 +523,7 @@ final class RemoteScreenView: NSView {
     }
 
     private func edgePanVelocity() -> CGVector {
-        guard viewport.isZoomed, var point = pointerLocation, window?.isKeyWindow == true else { return .zero }
+        guard viewport.isZoomed, var point = pointerLocation, isSessionFrontmost else { return .zero }
         if !pressedButtons.isEmpty {
             // ドラッグ中は画面の外まで行っても、いちばん端にいるものとして動かす（ウインドウを運ぶときなど）
             point.x = min(max(point.x, bounds.minX), bounds.maxX - 0.5)
@@ -531,6 +644,7 @@ final class RemoteScreenView: NSView {
     private func forgetPressed() {
         pressedButtons.removeAll()
         pressedKeys.removeAll()
+        dragScreen = nil
         scrolling = false
     }
 
@@ -550,7 +664,7 @@ final class RemoteScreenView: NSView {
     /// 映像の上の決まった位置で、クリック・ドラッグ・スクロール・キー入力を順に送る（-testInputScript YES）。
     /// 実際のイベントと同じ処理を通すため、NSEvent を作ってこの画面の受け口に渡す。
     private func runInputScriptForTesting() {
-        guard MacTestHooks.inputScript, !ranInputScript else { return }
+        guard MacTestHooks.inputScript, stream == 0, !ranInputScript else { return }
         ranInputScript = true
         Task { @MainActor [weak self] in
             try? await Task.sleep(for: .seconds(2))
@@ -583,7 +697,13 @@ final class RemoteScreenView: NSView {
             return event.flatMap(NSEvent.init(cgEvent:))
         }
         func pause(_ seconds: Double) async { try? await Task.sleep(for: .seconds(seconds)) }
+        func describe(_ label: String) {
+            let size = videoSize.map { "\(Int($0.width))x\(Int($0.height))" } ?? "-"
+            let windows = NSApp.orderedWindows.filter(\.isVisible).map(\.title)
+            MacTestHooks.log("input: \(label) video=\(size) layout=\(session?.preferredLayout.rawValue ?? "-") frame=\(NSStringFromRect(window.frame)) windows=\(windows)")
+        }
 
+        describe("start")
         // 1. 移動して左クリック、右クリック
         mouseMoved(with: mouse(.mouseMoved, 0.25, 0.25))
         await pause(0.3)
@@ -621,8 +741,399 @@ final class RemoteScreenView: NSView {
         await pause(4)
         // 5. 最後の位置
         mouseMoved(with: mouse(.mouseMoved, 0.75, 0.75))
+        describe("last position")
         await pause(4)
         // 6. ウインドウを閉じる（閉じると切断する）
+        describe("closing")
+        window.performClose(nil)
+    }
+
+    private var ranProbe = false
+
+    /// 操作を一切送らずに、映し方を 1枚 → 並べる → ディスプレイごとにウインドウを分ける → 1枚 の順に切り替えて、
+    /// それぞれの映像が届くのを確かめる（-testProbe YES）。本物の画面を映すホストにつないで確かめるときに使う。
+    private func runProbeForTesting() {
+        guard let mode = MacTestHooks.probe, stream == 0, !ranProbe else { return }
+        ranProbe = true
+        Task { @MainActor [weak self] in await self?.playProbe(mode: mode) }
+    }
+
+    private func playProbe(mode: String) async {
+        do {
+            func pause(_ seconds: Double) async { try? await Task.sleep(for: .seconds(seconds)) }
+            func wait(_ condition: () -> Bool) async -> Bool {
+                for _ in 0..<40 {
+                    if condition() { return true }
+                    await pause(0.5)
+                }
+                return condition()
+            }
+            guard let session, let screens else { return }
+            func report(_ label: String) {
+                let count = session.separateDisplays?.count ?? 1
+                let streams = (0..<count).map { index -> String in
+                    let size = session.videoSize(forStream: index).map { "\(Int($0.width))x\(Int($0.height))" } ?? "-"
+                    return "\(index):\(size) \(String(format: "%.0f", session.stats.framesPerSecond(forStream: index)))fps"
+                }
+                let status = session.hostStatus
+                let displays = status?.displays.map { "\($0.id):\($0.width)x\($0.height)@\($0.x ?? 0),\($0.y ?? 0)" } ?? []
+                let windows = screens.screens.map { "\($0.stream):\($0.window.map { NSStringFromRect($0.frame) } ?? "-")" }
+                MacTestHooks.log("probe: \(label) streams=[\(streams.joined(separator: ", "))] active=\(status?.activeDisplayID ?? 0) showsAll=\(status?.showsAllDisplays == true) separate=\(session.separateDisplays.map(String.init(describing:)) ?? "nil") recording=\(status?.screenRecordingGranted == true) displays=\(displays) windows=\(windows)")
+            }
+
+            guard await wait({ self.videoSize != nil && session.hostStatus != nil }) else {
+                report("no video")
+                return MacTestHooks.log("probe: finished")
+            }
+            await pause(2)
+            report("single")
+            guard let status = session.hostStatus, status.displays.count > 1 else {
+                MacTestHooks.log("probe: finished")
+                return
+            }
+            if status.supports(.allDisplays) {
+                let before = self.videoSize
+                session.selectAllDisplays()
+                _ = await wait { session.hostStatus?.showsAllDisplays == true && self.videoSize != before }
+                await pause(2)
+                report("mosaic")
+                session.selectDisplay(status.activeDisplayID ?? status.displays[0].id)
+                _ = await wait { session.hostStatus?.showsAllDisplays != true && self.videoSize == before }
+                await pause(1)
+            }
+            if status.supports(.separateDisplays) {
+                session.selectSeparateDisplays()
+                _ = await wait { screens.screen(forStream: 1)?.videoSize != nil }
+                await pause(3)
+                report("separate")
+                if mode.contains("drag") {
+                    await probeDrag(session: session, screens: screens)
+                } else {
+                    await pause(6)
+                }
+                report("separate later")
+                session.leaveSeparateDisplays()
+                _ = await wait { session.separateDisplays == nil && screens.screen(forStream: 1) == nil }
+                await pause(2)
+                report("single again")
+            }
+            MacTestHooks.log("probe: finished")
+            self.window?.performClose(nil)
+        }
+    }
+
+    /// 同じ Mac の上で本物の画面を映すホストを動かしているときに、ディスプレイをまたぐドラッグが実際に届くのを確かめる。
+    /// 動かすのは、このアプリの一覧のウインドウだけ：ディスプレイ1 に置き、タイトルバーを押して、ディスプレイ2 まで運んで離す。
+    /// 押す場所に本物のポインターが来ていて、そのいちばん前が一覧のウインドウのときだけ押す（ほかのアプリには触れない）。
+    private func probeDrag(session: RemoteSession, screens: ScreenGroup) async {
+        func pause(_ seconds: Double) async { try? await Task.sleep(for: .seconds(seconds)) }
+        guard let status = session.hostStatus, let ids = session.separateDisplays, ids.count == 2,
+              let first = screens.screen(forStream: 0), let second = screens.screen(forStream: 1),
+              let firstWindow = first.window, let secondWindow = second.window,
+              let list = NSApp.windows.first(where: { $0.isVisible && $0.title == "どこでもワーク" }),
+              let mainHeight = NSScreen.screens.first?.frame.height
+        else { return MacTestHooks.log("probe: drag skipped (windows)") }
+        guard status.accessibilityGranted else { return MacTestHooks.log("probe: drag skipped (accessibility is not granted)") }
+        // 接続先のディスプレイの範囲（左上が原点）。同じ Mac なので、この Mac の画面と同じ場所を指す
+        let rects = ids.compactMap { id -> CGRect? in
+            guard let info = status.displays.first(where: { $0.id == id }), let x = info.x, let y = info.y else { return nil }
+            return CGRect(x: x, y: y, width: info.width, height: info.height)
+        }
+        guard rects.count == 2 else { return MacTestHooks.log("probe: drag skipped (display positions are unknown)") }
+        let (displayA, displayB) = (rects[0], rects[1])
+        func local(_ point: CGPoint) -> NSPoint { NSPoint(x: point.x, y: mainHeight - point.y) }
+        func topLeft(_ frame: CGRect) -> CGPoint { CGPoint(x: frame.minX, y: mainHeight - frame.maxY) }
+        func frame(topLeft: CGPoint, size: CGSize) -> CGRect {
+            CGRect(x: topLeft.x, y: mainHeight - topLeft.y - size.height, width: size.width, height: size.height)
+        }
+
+        // 接続のウインドウ2枚はディスプレイ2 の上のほうに小さく並べ、本物のポインターが通る所（下のほう）を空ける
+        let chrome = first.windowChrome?.height ?? 52
+        func small(_ display: CGRect) -> CGSize { CGSize(width: 900, height: (900 * display.height / display.width).rounded() + chrome) }
+        firstWindow.setFrame(frame(topLeft: CGPoint(x: displayB.minX + 20, y: displayB.minY + 60), size: small(displayA)), display: true)
+        secondWindow.setFrame(frame(topLeft: CGPoint(x: displayB.minX + 980, y: displayB.minY + 60), size: small(displayB)), display: true)
+        // 一覧のウインドウは、ディスプレイ1 の左下へ。押す前から、このウインドウをキーウインドウにしておく：
+        // 同じ Mac の上なので、本物のクリックは一覧のウインドウに届く。そのとき接続のウインドウがキーウインドウだと、
+        // キーウインドウでなくなった合図で「押したままのボタンを離す」が送られて、ドラッグがそこで終わってしまう
+        // （別の Mac から使うときは、押し始めた接続のウインドウがキーウインドウのままなので、これは起きない）。
+        // このアプリが前面のアプリでないとき（macOS の確認の窓が前にあるときなど）は、どのウインドウもキーウインドウではなく、
+        // クリックでアプリごと前面になって一覧のウインドウがキーウインドウになるので、同じく起きない
+        let listFrame = list.frame
+        list.setFrameOrigin(frame(topLeft: CGPoint(x: displayA.minX + 60, y: displayA.minY + 720), size: listFrame.size).origin)
+        list.makeKeyAndOrderFront(nil)
+        await pause(1)
+        func restore() { list.setFrame(listFrame, display: true) }
+
+        let start = topLeft(list.frame)
+        // 押す場所は、タイトルバーの、ボタンも題名もない所
+        let themeFrame = list.contentView?.superview
+        var itemFrames: [CGRect] = []
+        func collect(_ view: NSView) {
+            if String(describing: type(of: view)).contains("ToolbarItemViewer") {
+                itemFrames.append(view.convert(view.bounds, to: nil).insetBy(dx: -8, dy: -8))
+            }
+            view.subviews.forEach(collect)
+        }
+        themeFrame.map(collect)
+        func hitView(_ offset: CGFloat) -> NSView? {
+            themeFrame?.hitTest(list.convertPoint(fromScreen: local(CGPoint(x: start.x + offset, y: start.y + 26))))
+        }
+        func isFree(_ offset: CGFloat) -> Bool {
+            let point = list.convertPoint(fromScreen: local(CGPoint(x: start.x + offset, y: start.y + 26)))
+            return !itemFrames.contains { $0.contains(point) } && !(hitView(offset) is NSControl)
+        }
+        guard let offset = ([260, 230, 290, 200, 320] as [CGFloat]).first(where: isFree) else {
+            restore()
+            return MacTestHooks.log("probe: drag skipped (no free place in the title bar of the list window)")
+        }
+        let press = CGPoint(x: start.x + offset, y: start.y + 26)
+        let drop = CGPoint(x: displayB.minX + 600, y: displayB.minY + 820)
+        MacTestHooks.log("probe: press point is \(Int(offset)) pt from the left of the list window, on \(hitView(offset).map { String(describing: type(of: $0)) } ?? "nothing"); toolbar items=\(itemFrames.count)")
+        let sessionFrames = [firstWindow.frame, secondWindow.frame]
+        guard NSWindow.windowNumber(at: local(press), belowWindowWithWindowNumber: 0) == list.windowNumber,
+              !sessionFrames.contains(where: { $0.insetBy(dx: -20, dy: -20).contains(local(press)) || $0.insetBy(dx: -20, dy: -20).contains(local(drop)) })
+        else {
+            restore()
+            return MacTestHooks.log("probe: drag skipped (the list window is not in front at the press point)")
+        }
+
+        /// 接続先の位置にあたる、その映像の上の点（この Mac の画面上の位置）
+        func videoPoint(_ view: RemoteScreenView, _ host: CGPoint, in display: CGRect) -> NSPoint {
+            let rect = view.videoRect
+            let point = NSPoint(
+                x: rect.minX + rect.width * (host.x - display.minX) / display.width,
+                y: rect.maxY - rect.height * (host.y - display.minY) / display.height
+            )
+            return view.window?.convertPoint(toScreen: view.convert(point, to: nil)) ?? .zero
+        }
+        /// 元のウインドウあてのイベント（ドラッグのあいだは、押し始めたウインドウに届く）
+        func mouse(_ type: NSEvent.EventType, at point: NSPoint) -> NSEvent {
+            NSEvent.mouseEvent(
+                with: type, location: firstWindow.convertPoint(fromScreen: point), modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                windowNumber: firstWindow.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1
+            )!
+        }
+
+        // 1. 押す場所へ動かし、本物のポインターがそこへ来たのを確かめてから押す
+        //    （接続のウインドウがキーウインドウでないあいだ、動かしただけの位置は送らない作りなので、
+        //      ボタンを押していないドラッグとして位置だけを送る。接続先では、ただのポインターの移動になる）
+        first.mouseDragged(with: mouse(.leftMouseDragged, at: videoPoint(first, press, in: displayA)))
+        await pause(0.7)
+        let reached = NSEvent.mouseLocation
+        guard hypot(reached.x - local(press).x, reached.y - local(press).y) < 4 else {
+            restore()
+            return MacTestHooks.log("probe: drag skipped (pointer is at \(NSStringFromPoint(reached)), expected \(NSStringFromPoint(local(press))))")
+        }
+        let frontNumber = NSWindow.windowNumber(at: local(press), belowWindowWithWindowNumber: 0)
+        guard frontNumber == list.windowNumber, !screens.containsKeyWindow else {
+            func describe(_ window: NSWindow?) -> String {
+                window.map { "\(type(of: $0)) '\($0.title)' \(NSStringFromRect($0.frame))" } ?? "none"
+            }
+            let front = NSApp.windows.first { $0.windowNumber == frontNumber }
+            restore()
+            return MacTestHooks.log("probe: drag skipped (the list window is no longer in front: at the press point=\(frontNumber) \(front.map { describe($0) } ?? "not this app") list=\(list.windowNumber) list key=\(list.isKeyWindow) key window=\(describe(NSApp.keyWindow)) session key=\(screens.containsKeyWindow) active=\(NSApp.isActive) sheet=\(list.attachedSheet != nil))")
+        }
+        MacTestHooks.log("probe: pointer reached the press point \(NSStringFromPoint(press)) on display \(ids[0]) app active=\(NSApp.isActive) list key=\(list.isKeyWindow)")
+        first.mouseDown(with: mouse(.leftMouseDown, at: videoPoint(first, press, in: displayA)))
+        await pause(0.4)
+        // 2. ディスプレイ1 の右端まで運ぶ
+        let edge = CGPoint(x: displayA.maxX - 3, y: (press.y + drop.y) / 2)
+        for step in 1...14 {
+            let t = CGFloat(step) / 14
+            let point = CGPoint(x: press.x + (edge.x - press.x) * t, y: press.y + (edge.y - press.y) * t)
+            first.mouseDragged(with: mouse(.leftMouseDragged, at: videoPoint(first, point, in: displayA)))
+            await pause(0.05)
+        }
+        // 3. もう1枚のウインドウ（ディスプレイ2）の映像の上へ移って、離す場所まで運ぶ
+        let entry = CGPoint(x: displayB.minX + 3, y: edge.y)
+        for step in 0...14 {
+            let t = CGFloat(step) / 14
+            let point = CGPoint(x: entry.x + (drop.x - entry.x) * t, y: entry.y + (drop.y - entry.y) * t)
+            first.mouseDragged(with: mouse(.leftMouseDragged, at: videoPoint(second, point, in: displayB)))
+            await pause(0.05)
+        }
+        let routed = first.dragScreen === second
+        await pause(0.4)
+        first.mouseUp(with: mouse(.leftMouseUp, at: videoPoint(second, drop, in: displayB)))
+        await pause(1.2)
+
+        let end = topLeft(list.frame)
+        let expected = CGPoint(x: start.x + drop.x - press.x, y: start.y + drop.y - press.y)
+        let onSecond = displayB.contains(CGPoint(x: end.x + offset, y: end.y + 26))
+        MacTestHooks.log("probe: drag routed to window1=\(routed) list window moved from \(NSStringFromPoint(start)) to \(NSStringFromPoint(end)) expected \(NSStringFromPoint(expected)) on display \(ids[1])=\(onSecond) size kept=\(list.frame.size == listFrame.size) app active=\(NSApp.isActive) pointer=\(NSStringFromPoint(NSEvent.mouseLocation)) expected \(NSStringFromPoint(local(drop)))")
+        restore()
+        await pause(0.5)
+    }
+
+    private var ranSplitScript = false
+
+    /// ディスプレイごとにウインドウを分けたときの操作を順に確かめる（-testSplitScript YES）。
+    /// それぞれのウインドウでの移動とクリック、ウインドウをまたぐドラッグ、分けるのをやめるところまで。
+    private func runSplitScriptForTesting() {
+        guard let mode = MacTestHooks.splitScript, stream == 0, !ranSplitScript else { return }
+        ranSplitScript = true
+        Task { @MainActor [weak self] in
+            if mode.contains("toggle") {
+                // 1枚の表示で映像が届いてから、「分ける」ボタンを押したのと同じことをする
+                for _ in 0..<60 {
+                    try? await Task.sleep(for: .seconds(0.5))
+                    guard let self else { return }
+                    if videoSize != nil, self.session?.hostStatus?.supports(.separateDisplays) == true { break }
+                }
+                try? await Task.sleep(for: .seconds(2))
+                guard let self else { return }
+                MacTestHooks.log("split: before splitting frame=\(window.map { NSStringFromRect($0.frame) } ?? "-")")
+                self.session?.selectSeparateDisplays()
+            }
+            // 2枚目のウインドウに映像が届くまで待つ
+            for _ in 0..<60 {
+                try? await Task.sleep(for: .seconds(0.5))
+                guard let self else { return }
+                if videoSize != nil, let other = screens?.screen(forStream: 1), other.isLive, other.videoSize != nil { break }
+            }
+            try? await Task.sleep(for: .seconds(2.5))
+            await self?.playSplitScript(mode: mode)
+        }
+    }
+
+    private func playSplitScript(mode: String) async {
+        guard let screens, let session, let window, let other = screens.screen(forStream: 1), let otherWindow = other.window else {
+            return MacTestHooks.log("split: ウインドウが2枚そろっていません")
+        }
+        func pause(_ seconds: Double) async { try? await Task.sleep(for: .seconds(seconds)) }
+        /// view の映像の上の位置（割合。左上が原点）にあたる、画面上の点
+        func screenPoint(_ view: RemoteScreenView, _ x: CGFloat, _ y: CGFloat) -> NSPoint {
+            let rect = view.videoRect
+            let local = NSPoint(x: rect.minX + rect.width * x, y: rect.maxY - rect.height * y)
+            return view.window?.convertPoint(toScreen: view.convert(local, to: nil)) ?? .zero
+        }
+        /// 画面上の点での、origin のウインドウあてのイベント（ドラッグのあいだは、押し始めたウインドウに届く）
+        func mouse(_ type: NSEvent.EventType, at point: NSPoint, in origin: NSWindow) -> NSEvent {
+            NSEvent.mouseEvent(
+                with: type, location: origin.convertPoint(fromScreen: point), modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                windowNumber: origin.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1
+            )!
+        }
+        /// view の映像のうち、ほかのウインドウに隠れていない所（割合）
+        func visibleSpot(_ view: RemoteScreenView) -> CGFloat? {
+            [0.5, 0.6, 0.7, 0.8, 0.9, 0.95, 0.97, 0.4, 0.3, 0.2, 0.1, 0.05, 0.03].first { x in
+                screens.screen(atScreenPoint: screenPoint(view, x, 0.5)) === view
+            }
+        }
+        func describe(_ label: String) {
+            let frames = screens.screens.map { "\($0.stream):\($0.window.map { NSStringFromRect($0.frame) } ?? "-")\($0.window?.isKeyWindow == true ? " key" : "")" }
+            // 前にあるウインドウから順に
+            let order = NSApp.orderedWindows.filter(\.isVisible).map(\.title)
+            MacTestHooks.log("split: \(label) windows=[\(frames.joined(separator: ", "))] front-to-back=\(order) active=\(NSApp.isActive) displays=\(session.separateDisplays.map(String.init(describing:)) ?? "nil") layout=\(session.preferredLayout.rawValue)")
+        }
+
+        describe("start")
+        guard let ownX = visibleSpot(self), let otherX = visibleSpot(other) else {
+            return MacTestHooks.log("split: 見えている所がありません（ほかのウインドウに隠れています）")
+        }
+        MacTestHooks.log("split: visible spots window0 x=\(ownX) window1 x=\(otherX)")
+
+        // 1. 元のウインドウ：移動してクリック
+        let first = screenPoint(self, ownX, 0.5)
+        mouseMoved(with: mouse(.mouseMoved, at: first, in: window))
+        await pause(0.4)
+        mouseDown(with: mouse(.leftMouseDown, at: first, in: window))
+        mouseUp(with: mouse(.leftMouseUp, at: first, in: window))
+        await pause(2)
+
+        // 2. もう1枚のウインドウ：前面にしないまま動かす（接続先のポインターが、そのディスプレイへ移る）
+        let second = screenPoint(other, otherX, 0.5)
+        let hover = mouse(.mouseMoved, at: second, in: otherWindow)
+        MacTestHooks.log("split: hover on window1 accepted=\(other.acceptsHover(hover)) window1 key=\(otherWindow.isKeyWindow)")
+        other.mouseMoved(with: hover)
+        await pause(2)
+
+        // 3. そのままクリックする。実際のクリックでは、macOS がウインドウを前面にしてから押下を届ける
+        let down = mouse(.leftMouseDown, at: second, in: otherWindow)
+        let accepted = other.acceptsFirstMouse(for: down)
+        MacTestHooks.log("split: first click on window1 accepted=\(accepted)")
+        otherWindow.makeKeyAndOrderFront(nil)
+        await pause(0.2)
+        if accepted {
+            other.mouseDown(with: down)
+            other.mouseUp(with: mouse(.leftMouseUp, at: second, in: otherWindow))
+        }
+        await pause(2)
+        describe("after click on window1")
+
+        // 4. ウインドウをまたぐドラッグ：もう1枚（いま前面）で押し、元のウインドウの上まで運んで離す
+        guard let fromX = visibleSpot(other), let toX = visibleSpot(self) else {
+            return MacTestHooks.log("split: ドラッグの行き先が見えていません")
+        }
+        let from = screenPoint(other, fromX, 0.4)
+        let edge = screenPoint(self, toX, 0.4)
+        other.mouseDown(with: mouse(.leftMouseDown, at: from, in: otherWindow))
+        for step in 1...12 {
+            let t = CGFloat(step) / 12
+            let point = NSPoint(x: from.x + (edge.x - from.x) * t, y: from.y + (edge.y - from.y) * t)
+            other.mouseDragged(with: mouse(.leftMouseDragged, at: point, in: otherWindow))
+            await pause(0.06)
+        }
+        MacTestHooks.log("split: drag entered window0=\(other.dragScreen === self)")
+        // 入った先のウインドウは前に出ているので、中ほどまで運ぶ
+        let drop = screenPoint(self, 0.5, 0.6)
+        for step in 1...8 {
+            let t = CGFloat(step) / 8
+            let point = NSPoint(x: edge.x + (drop.x - edge.x) * t, y: edge.y + (drop.y - edge.y) * t)
+            other.mouseDragged(with: mouse(.leftMouseDragged, at: point, in: otherWindow))
+            await pause(0.06)
+        }
+        MacTestHooks.log("split: before drop target is window0=\(other.dragScreen === self)")
+        other.mouseUp(with: mouse(.leftMouseUp, at: drop, in: otherWindow))
+        await pause(0.5)
+        describe("after drop on window0")
+        await pause(8)
+
+        // end のときは、分けたまま元のウインドウを閉じる（切断）。もう1枚も閉じ、選んだ表示は覚えたままになる
+        if mode.contains("end") {
+            let hostID = session.host.id
+            window.performClose(nil)
+            await pause(2.5)
+            let titles = NSApp.windows.filter(\.isVisible).map(\.title)
+            MacTestHooks.log("split: after closing the session windows=\(titles) layout=\(ClientPrefs.displayLayout(for: hostID).rawValue)")
+            return MacTestHooks.log("split: finished")
+        }
+
+        // 5. move のときは、もう1枚のウインドウを動かす（利用者が動かしたときと同じ通知が出て、置き場所を覚える）
+        if mode.contains("move") {
+            otherWindow.setFrame(otherWindow.frame.insetBy(dx: 60, dy: 40), display: true)
+            await pause(1.5)
+            let saved = MacPrefs.splitFrames(for: session.host.id)
+            let list = saved.keys.sorted().map { "\($0):\(NSStringFromRect(saved[$0] ?? .zero))" }
+            MacTestHooks.log("split: moved window1 to \(NSStringFromRect(otherWindow.frame)) remembered=\(list) for screens \(MacPrefs.screenArrangement)")
+        }
+
+        // 6. 分けるのをやめる（もう1枚のウインドウが閉じ、元のウインドウが前の場所へ戻る）。
+        //    close のときは、もう1枚のウインドウを閉じる（閉じても、分けるのをやめたことになる）
+        if mode.contains("close") {
+            otherWindow.performClose(nil)
+        } else {
+            session.leaveSeparateDisplays()
+        }
+        await pause(4)
+        describe("after leaving")
+
+        // 7. move のときは、もう一度分けて、覚えた場所に開くのを確かめる
+        if mode.contains("move") {
+            session.selectSeparateDisplays()
+            for _ in 0..<40 {
+                await pause(0.5)
+                if let again = screens.screen(forStream: 1), again !== other, again.isLive, again.videoSize != nil { break }
+            }
+            await pause(2.5)
+            describe("split again")
+            session.leaveSeparateDisplays()
+            await pause(4)
+            describe("after leaving again")
+        }
+        await pause(3)
+        // 8. ウインドウを閉じる（閉じると切断する）
+        MacTestHooks.log("split: finished")
         window.performClose(nil)
     }
     #endif
@@ -639,8 +1150,15 @@ final class RemoteScreenView: NSView {
         else { return }
         let aspect = size.width / size.height
         if let fittedAspect, abs(fittedAspect - aspect) < 0.01 { return }
+        // ディスプレイごとにウインドウを分けているあいだに映し始めたウインドウは、置き場所と大きさを ScreenGroup が決める
+        if fittedAspect == nil, screens?.isSplit == true {
+            fittedAspect = aspect
+            fittedWhileSplit = true
+            return
+        }
         let isFirst = fittedAspect == nil
         fittedAspect = aspect
+        fittedWhileSplit = false
 
         // タイトルバー・ツールバーの分
         let chrome = CGSize(width: window.frame.width - bounds.width, height: window.frame.height - bounds.height)
@@ -664,5 +1182,32 @@ final class RemoteScreenView: NSView {
             frame.origin.y = window.frame.maxY - frame.height
         }
         window.setFrame(window.constrainFrameRect(frame, to: screen), display: true, animate: !isFirst)
+    }
+
+    /// 1枚で開いたときの大きさに、ウインドウを映像に合わせたことがあるか
+    /// （ウインドウを分ける表示をやめたときに、分ける前の場所へ戻せるか）
+    var hasFittedWindow: Bool { fittedAspect != nil && !fittedWhileSplit }
+
+    /// タイトルバーとツールバーの分（全画面・最大化のときに映像の上へ出す操作バーは含めない）
+    var windowChrome: CGSize? {
+        guard let window, !window.styleMask.contains(.fullScreen) else { return nil }
+        return CGSize(width: 0, height: max(window.frame.height - window.contentLayoutRect.height, 0))
+    }
+
+    /// ウインドウの形が映像の形と合っていなければ、幅と左上の位置を保って合わせ直す
+    func refitWindowIfNeeded() {
+        guard let size = videoSize, size.width > 0, size.height > 0, bounds.width > 0, bounds.height > 0 else { return }
+        let shown = bounds.width / bounds.height
+        guard abs(shown - size.width / size.height) > 0.01 else { return }
+        fittedAspect = shown
+        fittedWhileSplit = false
+        fitWindowToVideo()
+    }
+
+    /// 1枚で開いたときと同じように、画面に収まる最大の大きさで中央に置く
+    func fitWindowFresh() {
+        fittedAspect = nil
+        fittedWhileSplit = false
+        fitWindowToVideo()
     }
 }

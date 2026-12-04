@@ -136,6 +136,8 @@ private struct BannerView: View {
 
 struct StatsView: View {
     @ObservedObject var session: RemoteSession
+    /// 映像の番号（ディスプレイごとにウインドウを分けているとき、フレーム数と解像度はそのウインドウの映像のもの）
+    var stream = 0
 
     var body: some View {
         let stats = session.stats
@@ -144,13 +146,13 @@ struct StatsView: View {
                 Text("遅延").foregroundStyle(.secondary)
                 Text(stats.rttMilliseconds.map { "\($0) ms" } ?? "-")
                 Text("フレーム").foregroundStyle(.secondary)
-                Text(String(format: "%.0f fps", stats.framesPerSecond))
+                Text(String(format: "%.0f fps", stats.framesPerSecond(forStream: stream)))
             }
             GridRow {
                 Text("通信").foregroundStyle(.secondary)
                 Text(String(format: "%.0f kbps", stats.kilobitsPerSecond))
                 Text("解像度").foregroundStyle(.secondary)
-                Text(stats.resolution.map { "\(Int($0.width))×\(Int($0.height))" } ?? "-")
+                Text(stats.resolution(forStream: stream).map { "\(Int($0.width))×\(Int($0.height))" } ?? "-")
             }
             GridRow {
                 Text("今回").foregroundStyle(.secondary)

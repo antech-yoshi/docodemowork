@@ -31,8 +31,10 @@ final class InputInjector: @unchecked Sendable {
 
     /// 表示中ディスプレイ（ポインターの移動範囲と絶対座標の基準）
     var displayIDProvider: () -> CGDirectDisplayID? = { nil }
-    /// ディスプレイをすべて並べて映しているときの、映像全体に当たる範囲（ポインターの移動範囲と絶対座標の基準。ふだんは nil）
+    /// 2枚以上のディスプレイを映しているときの、その全部を囲む範囲（ポインターの移動範囲と絶対座標の基準。ふだんは nil）
     var combinedBoundsProvider: () -> CGRect? = { nil }
+    /// ディスプレイごとに別の映像を送っているときの、そのディスプレイの範囲（送っていないディスプレイなら nil）
+    var displayFrameProvider: (CGDirectDisplayID) -> CGRect? = { _ in nil }
     /// ポインター位置が変わったとき（表示中ディスプレイ内の正規化座標）
     var onCursorMoved: ((CGPoint) -> Void)?
 
@@ -48,7 +50,11 @@ final class InputInjector: @unchecked Sendable {
         queue.async { [self] in
             switch message {
             case let .pointerMove(dx, dy): movePointer(dx: Double(dx), dy: Double(dy))
-            case let .pointerAbsolute(x, y): movePointerAbsolute(x: Double(x), y: Double(y))
+            case let .pointerAbsolute(x, y): movePointerAbsolute(x: Double(x), y: Double(y), in: activeBounds())
+            case let .pointerOnDisplay(displayID, x, y):
+                // 映像を送っていないディスプレイを指した位置は捨てる（表示を切り替えた直後に届いた古い位置など）
+                guard let bounds = displayFrameProvider(displayID), !bounds.isEmpty else { return }
+                movePointerAbsolute(x: Double(x), y: Double(y), in: bounds)
             case let .mouseButton(button, isDown, modifiers): mouseButton(button, isDown: isDown, modifiers: modifiers)
             case let .scroll(dx, dy, phase): scroll(dx: Double(dx), dy: Double(dy), phase: phase)
             case let .key(code, isDown, modifiers): key(code, isDown: isDown, modifiers: modifiers)
@@ -120,9 +126,9 @@ final class InputInjector: @unchecked Sendable {
         postMove(to: target, dx: dx, dy: dy)
     }
 
-    private func movePointerAbsolute(x: Double, y: Double) {
+    /// bounds（グローバル座標）の中の割合で示された位置へ動かす
+    private func movePointerAbsolute(x: Double, y: Double, in bounds: CGRect) {
         stopMomentum()
-        let bounds = activeBounds()
         let current = currentLocation()
         let target = CGPoint(
             x: min(max(bounds.minX + x * bounds.width, bounds.minX), bounds.maxX - 1),

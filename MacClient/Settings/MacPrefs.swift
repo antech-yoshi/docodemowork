@@ -6,6 +6,7 @@ enum MacPrefs {
     enum Key {
         static let pointerStyle = "mac.pointerStyle"
         static let forwardCommandShortcuts = "mac.forwardCommandShortcuts"
+        static func splitFrames(_ hostID: UUID) -> String { "mac.splitFrames.\(hostID.uuidString)" }
     }
 
     /// 接続先の画面の上に出す、この Mac のポインター
@@ -69,5 +70,36 @@ enum MacPrefs {
     /// ⌘Q・⌘W などのショートカットを接続先に送るか（オフならこの Mac のメニューが受け取る）
     static var forwardCommandShortcuts: Bool {
         UserDefaults.standard.bool(forKey: Key.forwardCommandShortcuts)
+    }
+
+    // MARK: - ディスプレイごとに分けたウインドウの場所
+
+    /// 手元の画面のつなぎ方（画面の大きさと並び）。外付けの画面をつないだ・外したで変わる。
+    /// ウインドウの置き場所は、このつなぎ方ごとに覚える（ノートの画面だけのときと、外付けの画面があるときで別々に）。
+    static var screenArrangement: String {
+        NSScreen.screens
+            .map { "\(Int($0.frame.width))x\(Int($0.frame.height))@\(Int($0.frame.minX)),\(Int($0.frame.minY))" }
+            .sorted()
+            .joined(separator: "|")
+    }
+
+    /// 接続先のディスプレイごとにウインドウを分けて映したとき、利用者が置いたウインドウの場所（接続先のディスプレイの番号ごと）。
+    /// いまの画面のつなぎ方で置いたことがなければ空（そのときは手元の画面に合わせて並べる）。
+    static func splitFrames(for hostID: UUID, arrangement: String = screenArrangement) -> [UInt32: CGRect] {
+        let all = UserDefaults.standard.dictionary(forKey: Key.splitFrames(hostID)) as? [String: [String: String]]
+        guard let stored = all?[arrangement] else { return [:] }
+        var frames: [UInt32: CGRect] = [:]
+        for (id, text) in stored {
+            guard let id = UInt32(id) else { continue }
+            let frame = NSRectFromString(text)
+            if frame.width > 0, frame.height > 0 { frames[id] = frame }
+        }
+        return frames
+    }
+
+    static func setSplitFrames(_ frames: [UInt32: CGRect], for hostID: UUID, arrangement: String = screenArrangement) {
+        var all = UserDefaults.standard.dictionary(forKey: Key.splitFrames(hostID)) as? [String: [String: String]] ?? [:]
+        all[arrangement] = Dictionary(uniqueKeysWithValues: frames.map { (String($0.key), NSStringFromRect($0.value)) })
+        UserDefaults.standard.set(all, forKey: Key.splitFrames(hostID))
     }
 }
