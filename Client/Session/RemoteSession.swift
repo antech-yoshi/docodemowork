@@ -244,9 +244,21 @@ final class RemoteSession: ObservableObject {
     /// 接続先のディスプレイの映し方。次の接続でも使う（Mac 側は接続が終わると1枚の表示に戻すため、つなぐたびに頼む）。
     /// 端末ごと・Mac ごとに覚える（iPhone で並べても、Mac 版や iPad の表示は変わらない）。
     @Published private(set) var preferredLayout = DisplayLayout.single
-    /// ディスプレイごとにウインドウを分けて映しているとき（Mac 版）：映像の番号の順に、映しているディスプレイ。
+    /// ディスプレイごとの映像を受け取っているとき（Mac 版）：映像の番号の順に、映しているディスプレイ。
+    /// ウインドウを分けて映すときと、「並べる」で1つのウインドウに並べて映すときに使う。
     /// つなぎ直しているあいだも保つ（ウインドウを開いたままにするため）。ふだんは nil。
     @Published private(set) var separateDisplays: [UInt32]?
+
+    /// ディスプレイごとにウインドウを分けて映しているとき：映像の番号の順に、映しているディスプレイ
+    var splitDisplays: [UInt32]? {
+        preferredLayout == .separate ? separateDisplays : nil
+    }
+
+    /// 「並べる」で、ディスプレイごとの映像を1つのウインドウに並べて映しているとき：映像の番号の順に、映しているディスプレイ
+    /// （Mac 版で、接続先の Mac がディスプレイごとの映像を送れるとき。古い Mac 側アプリでは、Mac 側で1枚に並べた映像を映す）
+    var composedDisplays: [UInt32]? {
+        preferredLayout == .mosaic ? separateDisplays : nil
+    }
 
     /// 接続先の登録内容。接続できたら、Mac が名乗った名前（自分で名前を付けていなければ）と接続先の並びを新しくする。
     @Published private(set) var host: SavedHost
@@ -280,6 +292,8 @@ final class RemoteSession: ObservableObject {
     private var resolutionSentFor: UInt32?
     /// この接続で、選んである映し方を頼んだときのディスプレイの組（組が変わったら頼み直す）
     private var layoutRequestedFor: [UInt32]?
+    /// この接続で最後に送った画質の設定（変わったときだけ送り直す）
+    private var sentStreamSettings: StreamSettings?
 
     init(host: SavedHost, identity: DeviceIdentity, deviceName: String, deviceModel: String) {
         self.host = host
@@ -438,6 +452,7 @@ final class RemoteSession: ObservableObject {
         lastSample = nil
         resolutionSentFor = nil
         layoutRequestedFor = nil
+        sentStreamSettings = nil
         newLink.start()
         everConnected = true
         phase = .connected
@@ -496,7 +511,9 @@ final class RemoteSession: ObservableObject {
         case let .hostStatus(status):
             hostStatus = status
             let layout = requestPreferredLayout(status)
-            updateSeparateDisplays(status, wanted: layout == .separate)
+            updateSeparateDisplays(status, wanted: usesSeparateStreams(layout, status))
+            // ディスプレイの数が変わったとき・並べ方が決まったときは、ディスプレイごとの画質を合わせ直す
+            sendStreamSettings()
             // 2枚以上を映すときは解像度を伝えない（Mac 側が元に戻す）
             if layout == .single {
                 sendPreferredResolution(status)
@@ -578,7 +595,25 @@ final class RemoteSession: ObservableObject {
     }
 
     private func sendStreamSettings() {
-        send(.streamSettings(StreamSettings(preset: quality, audioEnabled: audioEnabled)))
+        let settings = currentStreamSettings()
+        guard link != nil, settings != sentStreamSettings else { return }
+        sentStreamSettings = settings
+        send(.streamSettings(settings))
+    }
+
+    /// 送る画質の設定。「並べる」でディスプレイごとの映像を受け取るときは、ディスプレイごとの大きさと通信量を、
+    /// Mac 側で1枚に並べた映像と同じくらいにする（2枚なら、1枚ずつの長い辺と通信量が半分ずつ。合わせて同じ通信量）。
+    private func currentStreamSettings() -> StreamSettings {
+        var settings = StreamSettings(preset: quality, audioEnabled: audioEnabled)
+        guard preferredLayout == .mosaic, let status = hostStatus, composesDisplays(status), status.displays.count > 1 else {
+            return settings
+        }
+        let count = status.displays.count
+        // Mac 側で1枚に並べるときの長い辺（ScreenStreamer.mosaicLongEdge と同じ）
+        let mosaicLongEdge = min(4096, quality.maxLongEdge * 3 / 2)
+        settings.maxLongEdge = max(640, mosaicLongEdge / count)
+        settings.videoBitrateKbps = max(300, quality.videoBitrateKbps / count)
+        return settings
     }
 
     func setResolution(_ resolution: DisplayResolution?) {
@@ -594,11 +629,18 @@ final class RemoteSession: ObservableObject {
         send(.selectDisplay(displayID))
     }
 
-    /// すべてのディスプレイを Mac の配置どおりに並べて映す
+    /// すべてのディスプレイを並べて映す。
+    /// Mac 版で接続先がディスプレイごとの映像を送れるときは、それを1つのウインドウに並べる（並べ方を手元で選べる）。
+    /// それ以外は、接続先の Mac が配置どおりに1枚に並べた映像を映す。
     func selectAllDisplays() {
         setPreferredLayout(.mosaic)
-        layoutRequestedFor = hostStatus.map(Self.displaySet)
-        send(.selectAllDisplays)
+        if let status = hostStatus, composesDisplays(status), status.displays.count > 1 {
+            requestSeparateDisplays(status)
+        } else {
+            layoutRequestedFor = hostStatus.map(Self.displaySet)
+            send(.selectAllDisplays)
+        }
+        sendStreamSettings()
     }
 
     /// ディスプレイごとに別の映像にして、ウインドウを分けて映す（Mac 版）。
@@ -625,7 +667,27 @@ final class RemoteSession: ObservableObject {
         // 2枚以上を映しているあいだ Mac は解像度を元に戻すので、1枚に戻ったら選んでおいた解像度を伝え直す
         resolutionSentFor = nil
         layoutRequestedFor = nil
-        if layout != .separate { endSeparateDisplays() }
+        // ウインドウを分ける表示と、1つのウインドウに並べる表示のあいだの切り替えでは、届いている映像をそのまま使う
+        if hostStatus.map({ usesSeparateStreams(layout, $0) }) != true { endSeparateDisplays() }
+        sendStreamSettings()
+    }
+
+    /// 「並べる」を、ディスプレイごとの映像を受け取って手元で並べて映すか（Mac 版で、接続先が送れるとき）
+    private func composesDisplays(_ status: HostStatus) -> Bool {
+        #if os(macOS)
+        return status.supports(.separateDisplays)
+        #else
+        return false
+        #endif
+    }
+
+    /// その映し方で、ディスプレイごとの映像を受け取るか
+    private func usesSeparateStreams(_ layout: DisplayLayout, _ status: HostStatus) -> Bool {
+        switch layout {
+        case .single: false
+        case .mosaic: composesDisplays(status)
+        case .separate: true
+        }
     }
 
     /// 選んである映し方のうち、この Mac・この端末で使えるもの
@@ -657,15 +719,17 @@ final class RemoteSession: ObservableObject {
             // ディスプレイが1枚に減ったあとで増えたときなどに、頼み直せるようにしておく
             layoutRequestedFor = nil
             return .single
-        case .mosaic: done = status.showsAllDisplays == true
-        case .separate: done = status.separateDisplayIDs?.sorted() == displays
+        case .mosaic, .separate:
+            done = usesSeparateStreams(layout, status)
+                ? status.separateDisplayIDs?.sorted() == displays
+                : status.showsAllDisplays == true
         }
         if !done, layoutRequestedFor != displays {
-            if layout == .mosaic {
+            if usesSeparateStreams(layout, status) {
+                requestSeparateDisplays(status)
+            } else {
                 layoutRequestedFor = displays
                 send(.selectAllDisplays)
-            } else {
-                requestSeparateDisplays(status)
             }
         }
         return layout
@@ -730,7 +794,7 @@ final class RemoteSession: ObservableObject {
             let linkBox = linkBox
             added.onNeedKeyframe = { @Sendable in linkBox.link?.send(.control(.requestKeyframe)) }
             added.onSizeChange = { [weak self] size in
-                guard let self, separateDisplays != nil || preferredLayout == .separate else { return }
+                guard let self, separateDisplays != nil || preferredLayout != .single else { return }
                 extraVideoSizes[stream] = size
                 stats.extraStreams[stream, default: SessionStats.StreamStats()].resolution = size
             }
@@ -738,6 +802,12 @@ final class RemoteSession: ObservableObject {
             created = true
         }
         return created
+    }
+
+    /// 接続先のディスプレイ（displayID）の上の位置へ、ポインターを動かす。x・y はディスプレイの幅・高さに対する割合（左上が原点）。
+    /// ディスプレイごとの映像を受け取っているときだけ使える（ほかのディスプレイを指した位置は、Mac 側で捨てる）。
+    func sendPointer(displayID: UInt32, x: CGFloat, y: CGFloat) {
+        send(.pointerOnDisplay(displayID: displayID, x: Float(x), y: Float(y)))
     }
 
     /// 映像（番号 stream）の上の位置へ、接続先のポインターを動かす。x・y は映像の幅・高さに対する割合（左上が原点）。

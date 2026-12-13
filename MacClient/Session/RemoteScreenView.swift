@@ -32,6 +32,7 @@ struct RemoteScreen: NSViewRepresentable {
 
     func updateNSView(_ view: RemoteScreenView, context: Context) {
         view.videoSize = session.videoSize(forStream: stream)
+        view.updateCanvas()
         view.isLive = session.isConnected
         view.refreshPointerStyle()
         view.updateCapture()
@@ -44,6 +45,9 @@ struct RemoteScreen: NSViewRepresentable {
 /// 接続先のディスプレイごとにウインドウを分けて映すときは、ウインドウごとにこの画面を1つずつ置く（映像の番号が違う）。
 /// 同じ接続のウインドウどうしは1つの机のように扱い、ポインターはどのウインドウの上でも届き、
 /// ドラッグは押し始めたウインドウから別のウインドウへ続けられる。
+///
+/// 「並べる」で、ディスプレイごとの映像を1つのウインドウに並べて映すときは、元のウインドウ（映像 0 番）のこの画面に
+/// ほかの映像の層も足し、選んだ並べ方（左右・上下・大小）で置く。ポインターは、いちばん近いディスプレイの中の位置として送る。
 final class RemoteScreenView: NSView {
     /// 映している映像の番号
     let stream: Int
@@ -74,6 +78,25 @@ final class RemoteScreenView: NSView {
     /// ウインドウを分けているあいだに最初の映像が届いた（ウインドウの大きさは、まだこの画面では合わせていない）
     private var fittedWhileSplit = false
 
+    /// 「並べる」で、ディスプレイごとの映像を1つのウインドウに並べて映しているときの置き方（映像 0 番の画面だけ。ふだんは nil）
+    private var canvas: DisplayCanvas?
+    /// 並べているディスプレイ（映像の番号の順）
+    private var canvasDisplays: [UInt32] = []
+    /// 並べて映すために、この画面に足したほかの映像の層（映像の番号ごと）
+    private var canvasLayers: [Int: AVSampleBufferDisplayLayer] = [:]
+    /// 大小に並べるときに大きく映すディスプレイ（接続先ごとに覚える）
+    private lazy var canvasFocus: UInt32? = session.flatMap { MacPrefs.canvasFocus(for: $0.host.id) }
+    /// 全画面に入る・出るあいだ（画面の大きさが決まるまで、並べ方を決め直さない）
+    private var inFullScreenTransition = false
+    /// 左ボタンを押した場所のディスプレイ（大小に並べているとき、別のディスプレイの上で離したら、そちらを大きく映す）
+    private var pressedOnDisplay: UInt32?
+    /// 小さく映していたディスプレイを押して大きくした時刻（直後のダブルクリックの2回目は送らない）
+    private var enlargedAt: CFTimeInterval = 0
+    /// 「押すと大きく映す」のツールチップを付けた範囲（変わったときだけ付け直す）
+    private var toolTipRects: [CGRect] = []
+    /// 並べる表示にする前のウインドウの場所（1枚の表示に戻したときに戻す）
+    private var frameBeforeCanvas: CGRect?
+
     /// 映像の表示範囲（ピンチで拡大・縮小、拡大中はポインターを端に寄せると動く）
     private var viewport = ZoomViewport()
     private let zoom: ScreenZoom
@@ -89,16 +112,28 @@ final class RemoteScreenView: NSView {
     var videoSize: CGSize? {
         didSet {
             guard videoSize != oldValue else { return }
-            // 映像の形が変わったら（ディスプレイの切り替え・並べる表示）、拡大をやめる
-            if let old = oldValue, let new = videoSize, old.height > 0, new.height > 0,
-               abs(old.width / old.height - new.width / new.height) > 0.01 {
-                viewport.reset()
-                stopEdgePan()
-            }
-            viewport.contentSize = videoSize
-            needsLayout = true
-            fitWindowToVideo()
+            // 並べて映しているあいだは、並べた全体が中身（映像 0 番の大きさでは変わらない）
+            guard canvas == nil else { return }
+            contentChanged(from: oldValue)
         }
+    }
+
+    /// 映す中身の大きさ（並べて映しているときは、並べた全体）
+    private var contentSize: CGSize? { canvas?.size ?? videoSize }
+
+    /// 中身の大きさが変わったら、表示範囲とウインドウの形を合わせる。
+    /// 形が変わったら（ディスプレイの切り替え・並べる表示・並べ方の変更）、拡大をやめる。
+    /// - Parameter keepingArea: ウインドウの広さを保って形だけを合わせる（並べ方を変えたとき。幅を保つと細長くなりすぎるため）
+    private func contentChanged(from old: CGSize?, animated: Bool = false, keepingArea: Bool = false) {
+        let new = contentSize
+        if let old, let new, old.height > 0, new.height > 0, abs(old.width / old.height - new.width / new.height) > 0.01 {
+            viewport.reset()
+            stopEdgePan()
+        }
+        viewport.contentSize = new
+        applyViewport(animated: animated)
+        needsLayout = true
+        fitWindowToVideo(keepingArea: keepingArea)
     }
 
     var isLive = false {
@@ -110,6 +145,7 @@ final class RemoteScreenView: NSView {
                 runInputScriptForTesting()
                 runSplitScriptForTesting()
                 runProbeForTesting()
+                runCanvasScriptForTesting()
                 #endif
             } else {
                 forgetPressed()
@@ -162,6 +198,8 @@ final class RemoteScreenView: NSView {
         applyTestZoomIfNeeded()
         #endif
         applyViewport(animated: false)
+        // 全画面では、この画面の形に合わせて並べ方を決める
+        if window?.styleMask.contains(.fullScreen) == true { updateCanvas() }
     }
 
     override func viewDidMoveToWindow() {
@@ -207,6 +245,29 @@ final class RemoteScreenView: NSView {
                 self?.updateCapture()
             }
         })
+        if stream == 0 {
+            // 並べ方を変えたとき（どのウインドウのメニューからでも）
+            observers.append(center.addObserver(forName: UserDefaults.didChangeNotification, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.updateCanvas() }
+            })
+            // 全画面に入る・出る・別の画面へ移ったときは、映せる範囲の形が変わるので、並べ方を決め直す
+            for name in [NSWindow.willEnterFullScreenNotification, NSWindow.willExitFullScreenNotification] {
+                observers.append(center.addObserver(forName: name, object: window, queue: .main) { [weak self] _ in
+                    MainActor.assumeIsolated { self?.inFullScreenTransition = true }
+                })
+            }
+            for name in [NSWindow.didEnterFullScreenNotification, NSWindow.didExitFullScreenNotification] {
+                observers.append(center.addObserver(forName: name, object: window, queue: .main) { [weak self] _ in
+                    MainActor.assumeIsolated {
+                        self?.inFullScreenTransition = false
+                        self?.updateCanvas()
+                    }
+                })
+            }
+            observers.append(center.addObserver(forName: NSWindow.didChangeScreenNotification, object: window, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.updateCanvas() }
+            })
+        }
         focus()
         screens?.register(self)
         // 映像の大きさが、ウインドウに入る前に届いていたとき
@@ -297,6 +358,13 @@ final class RemoteScreenView: NSView {
         guard isLive, let session else { return }
         let rect = videoRect
         guard rect.width > 0, rect.height > 0 else { return }
+        if canvas != nil {
+            // 並べて映しているときは、いちばん近いディスプレイの中の位置として送る
+            // （ディスプレイのあいだ・まわりでは、そのディスプレイの端。ドラッグでディスプレイをまたいでも途切れない）
+            guard let target = canvasTarget(at: point) else { return }
+            session.sendPointer(displayID: target.id, x: target.position.x, y: target.position.y)
+            return
+        }
         let position = viewport.normalized(point)
         // NSView は左下が原点、接続先の座標は左上が原点
         session.sendPointer(stream: stream, x: position.x, y: 1 - position.y)
@@ -370,10 +438,25 @@ final class RemoteScreenView: NSView {
 
     override func mouseDown(with event: NSEvent) {
         window?.makeFirstResponder(self)
+        if enlargeIfSmall(event) { return }
+        pressedOnDisplay = canvasTarget(at: convert(event.locationInWindow, from: nil))?.id
         button(.left, isDown: true, event)
     }
 
-    override func mouseUp(with event: NSEvent) { button(.left, isDown: false, event) }
+    override func mouseUp(with event: NSEvent) {
+        let pressedOn = pressedOnDisplay
+        pressedOnDisplay = nil
+        let sent = pressedButtons.contains(.left)
+        button(.left, isDown: false, event)
+        // 大小に並べているとき、大きいディスプレイから小さいディスプレイへ運んで離したら、運んだ先を大きく映す
+        // （ウインドウを別のディスプレイへ移したら、移した先がそのまま大きく見えるように）
+        guard sent, let focus = canvas?.focus, let pressedOn,
+              let released = canvasTarget(at: convert(event.locationInWindow, from: nil))?.id,
+              released != pressedOn, released != focus
+        else { return }
+        // 離したことが接続先で済んでから入れ替える
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { [weak self] in self?.enlarge(released) }
+    }
 
     override func rightMouseDown(with event: NSEvent) {
         window?.makeFirstResponder(self)
@@ -456,7 +539,7 @@ final class RemoteScreenView: NSView {
 
     /// 2本指のピンチで拡大・縮小する。指の下（ポインターの位置）にある場所を動かさずに大きさを変える。
     override func magnify(with event: NSEvent) {
-        guard videoSize != nil else { return }
+        guard contentSize != nil else { return }
         stopEdgePan()
         let anchor = convert(event.locationInWindow, from: nil)
         viewport.zoom(to: viewport.scale * (1 + event.magnification), anchor: anchor)
@@ -474,7 +557,7 @@ final class RemoteScreenView: NSView {
 
     /// 2本指のダブルタップ（スマートズーム）で、2倍とウインドウに合わせた大きさを切り替える
     override func smartMagnify(with event: NSEvent) {
-        guard videoSize != nil else { return }
+        guard contentSize != nil else { return }
         stopEdgePan()
         let anchor = convert(event.locationInWindow, from: nil)
         if viewport.isZoomed {
@@ -502,9 +585,21 @@ final class RemoteScreenView: NSView {
         } else {
             CATransaction.setDisableActions(true)
         }
-        displayLayer.frame = viewport.displayRect
+        if let canvas {
+            let shown = viewport.displayRect
+            for (index, id) in canvasDisplays.enumerated() {
+                guard let tile = canvas.tiles.first(where: { $0.id == id }),
+                      let tileLayer = index == 0 ? displayLayer : canvasLayers[index]
+                else { continue }
+                tileLayer.frame = Self.viewRect(of: tile.frame, in: shown, canvasSize: canvas.size)
+            }
+        } else if displayLayer.superlayer === layer {
+            // ディスプレイごとのウインドウの映像の層は、並べる表示の画面へ移ったあとは動かさない
+            displayLayer.frame = viewport.displayRect
+        }
         CATransaction.commit()
         if zoom.scale != viewport.scale { zoom.scale = viewport.scale }
+        updateToolTips()
     }
 
     /// 拡大中にポインターが端の帯へ入ったら、その向きへ表示を動かし始める
@@ -645,7 +740,175 @@ final class RemoteScreenView: NSView {
         pressedButtons.removeAll()
         pressedKeys.removeAll()
         dragScreen = nil
+        pressedOnDisplay = nil
         scrolling = false
+    }
+
+    // MARK: - 並べて映す（「並べる」で、ディスプレイごとの映像を1つのウインドウに並べる）
+
+    /// 並べて映す置き方を、いまの状態（受け取っている映像・並べ方の設定・手元の画面の形）に合わせる
+    func updateCanvas(animated: Bool = false) {
+        guard stream == 0, !inFullScreenTransition else { return }
+        // 1枚の表示に戻ったら（ウインドウを分ける表示から戻ったときなど）、並べる前の場所はもう使わない
+        if canvas == nil, session?.preferredLayout == .single { frameBeforeCanvas = nil }
+        var next: DisplayCanvas?
+        var displays: [UInt32] = []
+        if let session, let composed = session.composedDisplays, composed.count > 1, let status = session.hostStatus {
+            let items = composed.compactMap { id -> DisplayCanvas.Display? in
+                guard let info = status.displays.first(where: { $0.id == id }) else { return nil }
+                return DisplayCanvas.Display(
+                    id: id, size: CGSize(width: info.width, height: info.height),
+                    origin: CGPoint(x: info.x ?? 0, y: info.y ?? 0)
+                )
+            }
+            if items.count == composed.count {
+                next = DisplayCanvas.layout(
+                    items, arrangement: MacPrefs.canvasArrangement, focus: canvasFocus, container: arrangementContainer
+                )
+                displays = next == nil ? [] : composed
+            }
+        }
+        guard next != canvas || displays != canvasDisplays else { return }
+        let old = contentSize
+        let entering = canvas == nil && next != nil
+        let leaving = canvas != nil && next == nil
+        if entering, frameBeforeCanvas == nil {
+            // 1枚の表示に戻したときに戻せるよう、いまの場所を覚える（全画面・ウインドウを分けているあいだは覚えない。
+            // 並べる → 分ける → 並べる と行き来したときは、最初に並べる前の場所を覚えたままにする）
+            frameBeforeCanvas = window.flatMap { window in
+                hasFittedWindow && !window.styleMask.contains(.fullScreen) && screens?.isSplit != true ? window.frame : nil
+            }
+        }
+        canvas = next
+        canvasDisplays = displays
+        attachCanvasLayers()
+        screens?.noteCanvas(next)
+        if leaving, session?.preferredLayout == .single, restoreFrameBeforeCanvas() {
+            viewport.contentSize = contentSize
+            applyViewport(animated: false)
+            needsLayout = true
+            return
+        }
+        if leaving, session?.preferredLayout == .separate {
+            // ウインドウを分ける表示へ移るときは、置き場所と大きさを ScreenGroup に任せる
+            // （ここで大きさを変えると、それが分ける前の場所として覚えられ、並べる表示に戻したときに小さくなる）
+            viewport.reset()
+            stopEdgePan()
+            if let size = videoSize, size.width > 0, size.height > 0 { fittedAspect = size.width / size.height }
+            viewport.contentSize = contentSize
+            applyViewport(animated: false)
+            needsLayout = true
+            return
+        }
+        if leaving { frameBeforeCanvas = nil }
+        contentChanged(from: old, animated: animated, keepingArea: true)
+    }
+
+    /// 並べる表示から1枚の表示に戻したとき、並べる前のウインドウの場所へ戻す。戻したら true
+    private func restoreFrameBeforeCanvas() -> Bool {
+        defer { frameBeforeCanvas = nil }
+        guard let frame = frameBeforeCanvas, let window, !window.styleMask.contains(.fullScreen),
+              let size = videoSize, size.width > 0, size.height > 0
+        else { return false }
+        viewport.reset()
+        stopEdgePan()
+        fittedAspect = size.width / size.height
+        fittedWhileSplit = false
+        window.setFrame(frame, display: true, animate: true)
+        // 戻した形と映像の形が合わなければ（並べているあいだにディスプレイが変わったときなど）、映像に合わせ直す
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
+            guard let self, canvas == nil else { return }
+            refitWindowIfNeeded()
+        }
+        return true
+    }
+
+    /// 並べ方（自動のときの左右・上下、大小のときの小さいディスプレイの置き場所）を決めるときの、映せる範囲の大きさ。
+    /// 全画面ではこの画面の大きさ。ウインドウでは、ウインドウを広げられるいっぱいの大きさ
+    /// （ウインドウは並べた形に合わせて大きさを変えるので、いまのウインドウの形では決めない）。
+    private var arrangementContainer: CGSize {
+        guard let window, !window.styleMask.contains(.fullScreen), let screen = window.screen ?? NSScreen.main,
+              bounds.width > 0, bounds.height > 0
+        else { return bounds.size }
+        let chrome = CGSize(width: window.frame.width - bounds.width, height: window.frame.height - bounds.height)
+        let visible = screen.visibleFrame
+        return CGSize(width: visible.width - chrome.width - 24, height: visible.height - chrome.height - 24)
+    }
+
+    /// 並べて映すほかの映像の層を、この画面に足す・外す
+    private func attachCanvasLayers() {
+        guard let session, let root = layer else { return }
+        var wanted: [Int: AVSampleBufferDisplayLayer] = [:]
+        if canvas != nil {
+            for index in canvasDisplays.indices where index > 0 {
+                wanted[index] = session.renderer(forStream: index).displayLayer
+            }
+        }
+        // ディスプレイごとのウインドウへ移った層には触らない
+        for (index, old) in canvasLayers where wanted[index] !== old && old.superlayer === root {
+            old.removeFromSuperlayer()
+        }
+        for added in wanted.values where added.superlayer !== root {
+            root.addSublayer(added)
+        }
+        canvasLayers = wanted
+        // ディスプレイのあいだと、まわりの余白を、映像の黒と見分けられる色にする
+        root.backgroundColor = canvas == nil ? .black : NSColor(white: 0.17, alpha: 1).cgColor
+    }
+
+    /// 並べた全体（キャンバス。左上が原点）の中の範囲を、この画面の中の範囲（左下が原点）に直す
+    private static func viewRect(of frame: CGRect, in shown: CGRect, canvasSize: CGSize) -> CGRect {
+        let sx = shown.width / canvasSize.width
+        let sy = shown.height / canvasSize.height
+        return CGRect(x: shown.minX + frame.minX * sx, y: shown.maxY - frame.maxY * sy, width: frame.width * sx, height: frame.height * sy)
+    }
+
+    /// 並べて映しているとき、画面の上の点（左下が原点）にいちばん近いディスプレイと、その中の位置（幅・高さに対する割合。左上が原点）
+    private func canvasTarget(at point: CGPoint) -> (id: UInt32, position: CGPoint)? {
+        guard let canvas else { return nil }
+        let shown = viewport.displayRect
+        guard shown.width > 0, shown.height > 0 else { return nil }
+        return canvas.locate(CGPoint(
+            x: (point.x - shown.minX) / shown.width * canvas.size.width,
+            y: (shown.maxY - point.y) / shown.height * canvas.size.height
+        ))
+    }
+
+    /// 大小に並べているとき、小さく映しているディスプレイを押したら、そのディスプレイを大きく映す（押したことは接続先へ送らない）
+    private func enlargeIfSmall(_ event: NSEvent) -> Bool {
+        guard let focus = canvas?.focus else { return false }
+        // 大きくした直後のダブルクリックの2回目は、入れ替わったあとの映像を押してしまわないように送らない
+        if event.clickCount > 1, CACurrentMediaTime() - enlargedAt < NSEvent.doubleClickInterval { return true }
+        guard let target = canvasTarget(at: convert(event.locationInWindow, from: nil)), target.id != focus else { return false }
+        enlarge(target.id)
+        return true
+    }
+
+    /// 大小に並べているとき、そのディスプレイを大きく映す
+    private func enlarge(_ displayID: UInt32) {
+        guard let session, let focus = canvas?.focus, focus != displayID, canvasDisplays.contains(displayID) else { return }
+        enlargedAt = CACurrentMediaTime()
+        resetZoom(animated: false)
+        canvasFocus = displayID
+        updateCanvas(animated: true)
+        MacPrefs.setCanvasFocus(displayID, for: session.host.id)
+    }
+
+    /// 大小に並べているとき、小さく映しているディスプレイに「押すと大きく映す」と出す
+    private func updateToolTips() {
+        var rects: [CGRect] = []
+        // 拡大しているあいだは出さない（表示が動くたびに付け直さないように）
+        if let canvas, let focus = canvas.focus, !viewport.isZoomed {
+            let shown = viewport.displayRect
+            rects = canvas.tiles
+                .filter { $0.id != focus }
+                .map { Self.viewRect(of: $0.frame, in: shown, canvasSize: canvas.size).intersection(bounds) }
+                .filter { !$0.isNull && !$0.isEmpty }
+        }
+        guard rects != toolTipRects else { return }
+        toolTipRects = rects
+        removeAllToolTips()
+        for rect in rects { addToolTip(rect, owner: self, userData: nil) }
     }
 
     // MARK: - 開発版の自動確認
@@ -778,7 +1041,7 @@ final class RemoteScreenView: NSView {
                 let status = session.hostStatus
                 let displays = status?.displays.map { "\($0.id):\($0.width)x\($0.height)@\($0.x ?? 0),\($0.y ?? 0)" } ?? []
                 let windows = screens.screens.map { "\($0.stream):\($0.window.map { NSStringFromRect($0.frame) } ?? "-")" }
-                MacTestHooks.log("probe: \(label) streams=[\(streams.joined(separator: ", "))] active=\(status?.activeDisplayID ?? 0) showsAll=\(status?.showsAllDisplays == true) separate=\(session.separateDisplays.map(String.init(describing:)) ?? "nil") recording=\(status?.screenRecordingGranted == true) displays=\(displays) windows=\(windows)")
+                MacTestHooks.log("probe: \(label) canvas=\(self.canvas?.placement.rawValue ?? "nil") streams=[\(streams.joined(separator: ", "))] active=\(status?.activeDisplayID ?? 0) showsAll=\(status?.showsAllDisplays == true) separate=\(session.separateDisplays.map(String.init(describing:)) ?? "nil") recording=\(status?.screenRecordingGranted == true) displays=\(displays) windows=\(windows)")
             }
 
             guard await wait({ self.videoSize != nil && session.hostStatus != nil }) else {
@@ -794,11 +1057,19 @@ final class RemoteScreenView: NSView {
             if status.supports(.allDisplays) {
                 let before = self.videoSize
                 session.selectAllDisplays()
-                _ = await wait { session.hostStatus?.showsAllDisplays == true && self.videoSize != before }
+                // 接続先がディスプレイごとの映像を送れるときは、それをこの画面に並べる（接続先の「並べる」表示は使わない）
+                _ = await wait {
+                    status.supports(.separateDisplays)
+                        ? self.canvas != nil && session.videoSize(forStream: 1) != nil
+                        : session.hostStatus?.showsAllDisplays == true && self.videoSize != before
+                }
                 await pause(2)
                 report("mosaic")
                 session.selectDisplay(status.activeDisplayID ?? status.displays[0].id)
-                _ = await wait { session.hostStatus?.showsAllDisplays != true && self.videoSize == before }
+                _ = await wait {
+                    session.hostStatus?.showsAllDisplays != true && session.separateDisplays == nil
+                        && self.canvas == nil && self.videoSize == before
+                }
                 await pause(1)
             }
             if status.supports(.separateDisplays) {
@@ -1136,14 +1407,215 @@ final class RemoteScreenView: NSView {
         MacTestHooks.log("split: finished")
         window.performClose(nil)
     }
+
+    private var ranCanvasScript = false
+
+    /// 「並べる」で1つのウインドウに並べる表示を、並べ方ごとに確かめる（-testCanvasScript YES。MacTestHooks の説明を参照）
+    private func runCanvasScriptForTesting() {
+        guard let mode = MacTestHooks.canvasScript, stream == 0, !ranCanvasScript else { return }
+        ranCanvasScript = true
+        Task { @MainActor [weak self] in await self?.playCanvasScript(mode: mode) }
+    }
+
+    private func playCanvasScript(mode: String) async {
+        func pause(_ seconds: Double) async { try? await Task.sleep(for: .seconds(seconds)) }
+        func wait(seconds: Double = 30, _ condition: () -> Bool) async -> Bool {
+            for _ in 0..<Int(seconds * 4) {
+                if condition() { return true }
+                await pause(0.25)
+            }
+            return condition()
+        }
+        guard let session, let window else { return }
+        let defaults = UserDefaults.standard
+        let focusKey = MacPrefs.Key.canvasFocus(session.host.id)
+        let savedArrangement = defaults.object(forKey: MacPrefs.Key.canvasArrangement)
+        let savedFocus = defaults.object(forKey: focusKey)
+        var cursor: CGPoint?
+        session.onCursor = { cursor = $0 }
+        defer {
+            session.onCursor = nil
+            // 並べ方の設定を、確かめる前に戻す
+            defaults.set(savedArrangement, forKey: MacPrefs.Key.canvasArrangement)
+            defaults.set(savedFocus, forKey: focusKey)
+        }
+
+        func ok(_ passed: Bool) -> String { passed ? "OK" : "NG" }
+        func tileRect(_ id: UInt32) -> CGRect? {
+            guard let canvas, let tile = canvas.tiles.first(where: { $0.id == id }) else { return nil }
+            return Self.viewRect(of: tile.frame, in: viewport.displayRect, canvasSize: canvas.size)
+        }
+        func layerOwners() -> String {
+            (0..<max(2, session.separateDisplays?.count ?? 1)).map { index -> String in
+                let tileLayer = session.renderer(forStream: index).displayLayer
+                let owner: String
+                if tileLayer.superlayer == nil {
+                    owner = "none"
+                } else if tileLayer.superlayer === layer {
+                    owner = "here"
+                } else if let view = screens?.screen(forStream: index), tileLayer.superlayer === view.layer {
+                    owner = "window\(index)"
+                } else {
+                    owner = "other"
+                }
+                return "\(index):\(owner)"
+            }.joined(separator: " ")
+        }
+        func describe(_ label: String) {
+            let tiles = canvas?.tiles.map { tile in
+                "\(tile.id)=\(tileRect(tile.id).map { NSStringFromRect($0.integral) } ?? "-")"
+            }.joined(separator: " ") ?? "-"
+            let videos = (0..<max(1, session.separateDisplays?.count ?? 1)).map { index in
+                session.videoSize(forStream: index).map { "\(index):\(Int($0.width))x\(Int($0.height))" } ?? "\(index):-"
+            }.joined(separator: " ")
+            let windows = screens?.screens.map { "\($0.stream):\($0.window.map { NSStringFromRect($0.frame) } ?? "-")" } ?? []
+            MacTestHooks.log(
+                "canvas: \(label) layout=\(session.preferredLayout.rawValue) arrangement=\(MacPrefs.canvasArrangement.rawValue) "
+                    + "placement=\(canvas?.placement.rawValue ?? "nil") focus=\(canvas?.focus.map(String.init) ?? "-") "
+                    + "canvasSize=\(canvas.map { "\(Int($0.size.width))x\(Int($0.size.height))" } ?? "-") "
+                    + "bounds=\(NSStringFromSize(bounds.size)) shown=\(NSStringFromRect(viewport.displayRect.integral)) tiles=[\(tiles)] "
+                    + "quality=\(session.quality.rawValue) video=[\(videos)] layers=[\(layerOwners())] windows=\(windows)"
+            )
+        }
+        /// 接続先のディスプレイの並び（テスト用ホストでは、同じ大きさの2枚が横に並ぶ）。
+        /// テスト用ホストは、ポインターの位置を2枚を合わせた範囲に対する割合で知らせてくる
+        func displayOrder() -> [UInt32] {
+            (session.hostStatus?.displays ?? []).sorted { ($0.x ?? 0) < ($1.x ?? 0) }.map(\.id)
+        }
+        func expected(_ id: UInt32, _ x: CGFloat, _ y: CGFloat) -> CGPoint {
+            let order = displayOrder()
+            let index = CGFloat(order.firstIndex(of: id) ?? 0)
+            return CGPoint(x: (index + x) / CGFloat(max(order.count, 1)), y: y)
+        }
+        /// 画面の上の点を指して、接続先が知らせてくるポインターの位置を確かめる
+        func point(_ label: String, _ at: CGPoint, expect: CGPoint) async {
+            cursor = nil
+            sendPointer(at: at)
+            _ = await wait(seconds: 3) { cursor != nil }
+            let reported = cursor
+            let passed = reported.map { abs($0.x - expect.x) < 0.02 && abs($0.y - expect.y) < 0.02 } ?? false
+            MacTestHooks.log(
+                "canvas: point \(label) at=\(NSStringFromPoint(at)) reported=\(reported.map { String(format: "%.3f,%.3f", $0.x, $0.y) } ?? "-") "
+                    + "expected=\(String(format: "%.3f,%.3f", expect.x, expect.y)) \(ok(passed))"
+            )
+            await pause(0.3)
+        }
+        func mouse(_ type: NSEvent.EventType, _ at: CGPoint, clicks: Int = 1) -> NSEvent {
+            NSEvent.mouseEvent(
+                with: type, location: convert(at, to: nil), modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: clicks, pressure: 1
+            )!
+        }
+        func center(_ rect: CGRect) -> CGPoint { CGPoint(x: rect.midX, y: rect.midY) }
+        /// 1枚の表示で、映像の上の位置（割合。左上が原点）を指す（テスト用ホストは、映しているディスプレイに対する割合で知らせてくる）
+        func pointSingle(_ label: String, _ x: CGFloat, _ y: CGFloat) async {
+            let rect = videoRect
+            await point(label, CGPoint(x: rect.minX + rect.width * x, y: rect.maxY - rect.height * y), expect: CGPoint(x: x, y: y))
+        }
+
+        // 1. 並べて映すまで
+        if mode.contains("toggle") {
+            _ = await wait { self.videoSize != nil && session.hostStatus?.supports(.separateDisplays) == true }
+            await pause(2)
+            describe("single before")
+            await pointSingle("single center", 0.5, 0.5)
+            await pointSingle("single lower left", 0.25, 0.75)
+            session.selectAllDisplays()
+        }
+        guard await wait({ self.canvas != nil && session.videoSize(forStream: 1) != nil }) else {
+            describe("no canvas")
+            return window.performClose(nil)
+        }
+        await pause(2)
+        describe("composed")
+
+        // 2. 並べ方ごとに、置き方とポインターの行き先
+        for arrangement in [DisplayCanvas.Arrangement.row, .column, .focus, .automatic] {
+            MacPrefs.canvasArrangement = arrangement
+            _ = await wait(seconds: 3) { self.canvas.map { arrangement == .automatic || $0.placement.rawValue.hasPrefix(arrangement == .focus ? "focus" : arrangement.rawValue) } ?? false }
+            await pause(1.5)
+            describe("arranged \(arrangement.rawValue)")
+            guard let canvas else { continue }
+            for tile in canvas.tiles {
+                guard let rect = tileRect(tile.id) else { continue }
+                await point("center of \(tile.id)", center(rect), expect: expected(tile.id, 0.5, 0.5))
+            }
+            // ディスプレイのあいだ（左右なら右寄り・上下なら下寄りに、前のディスプレイの端の近く）
+            if canvas.placement == .row || canvas.placement == .column, let first = tileRect(canvas.tiles[0].id),
+               let second = tileRect(canvas.tiles[1].id) {
+                if canvas.placement == .row {
+                    let gapPoint = CGPoint(x: first.maxX + (second.minX - first.maxX) * 0.3, y: first.midY)
+                    await point("gap right of \(canvas.tiles[0].id)", gapPoint, expect: expected(canvas.tiles[0].id, 1, 0.5))
+                } else {
+                    let gapPoint = CGPoint(x: first.midX, y: first.minY - (first.minY - second.maxY) * 0.3)
+                    await point("gap below \(canvas.tiles[0].id)", gapPoint, expect: expected(canvas.tiles[0].id, 0.5, 1))
+                }
+            }
+            if canvas.placement == .focusBelow || canvas.placement == .focusRight, let focus = canvas.focus,
+               let small = canvas.tiles.first(where: { $0.id != focus }), let smallRect = tileRect(small.id) {
+                // 3. 小さい方を押すと入れ替わる（押したことは送らない）。続けて押した2回目も送らない
+                mouseDown(with: mouse(.leftMouseDown, center(smallRect)))
+                mouseUp(with: mouse(.leftMouseUp, center(smallRect)))
+                let swapped = await wait(seconds: 3) { self.canvas?.focus == small.id }
+                MacTestHooks.log("canvas: click small \(small.id) -> focus=\(self.canvas?.focus.map(String.init) ?? "-") \(ok(swapped))")
+                mouseDown(with: mouse(.leftMouseDown, center(smallRect), clicks: 2))
+                let swallowed = pressedButtons.isEmpty
+                mouseUp(with: mouse(.leftMouseUp, center(smallRect), clicks: 2))
+                MacTestHooks.log("canvas: second click of a double click not sent \(ok(swallowed && self.canvas?.focus == small.id))")
+                await pause(1.5)
+                describe("after click")
+                // 4. 大きい方から小さい方へ運んで離すと、運んだ先が大きくなる
+                if let big = tileRect(small.id), let other = self.canvas?.tiles.first(where: { $0.id != small.id }),
+                   let target = tileRect(other.id) {
+                    let start = center(big)
+                    let end = center(target)
+                    mouseDown(with: mouse(.leftMouseDown, start))
+                    for step in 1...10 {
+                        let t = CGFloat(step) / 10
+                        mouseDragged(with: mouse(.leftMouseDragged, CGPoint(x: start.x + (end.x - start.x) * t, y: start.y + (end.y - start.y) * t)))
+                        await pause(0.05)
+                    }
+                    cursor = nil
+                    mouseUp(with: mouse(.leftMouseUp, end))
+                    let dropped = await wait(seconds: 3) { self.canvas?.focus == other.id }
+                    MacTestHooks.log(
+                        "canvas: drag \(small.id) -> \(other.id) focus=\(self.canvas?.focus.map(String.init) ?? "-") "
+                            + "reported=\(cursor.map { String(format: "%.3f,%.3f", $0.x, $0.y) } ?? "-") \(ok(dropped))"
+                    )
+                    await pause(1.5)
+                    describe("after drag")
+                }
+            }
+        }
+
+        // 5. 分ける → 並べる → 1枚
+        session.selectSeparateDisplays()
+        let split = await wait { self.canvas == nil && self.screens?.screen(forStream: 1)?.videoSize != nil }
+        await pause(2.5)
+        describe("split \(ok(split))")
+        session.selectAllDisplays()
+        let composedAgain = await wait { self.canvas != nil && self.screens?.screen(forStream: 1) == nil }
+        await pause(2.5)
+        describe("composed again \(ok(composedAgain))")
+        session.selectDisplay(displayOrder().first ?? 0)
+        let single = await wait {
+            self.canvas == nil && session.separateDisplays == nil
+                && self.videoSize.map { abs($0.width / $0.height - 16.0 / 9) < 0.02 } == true
+        }
+        await pause(2.5)
+        describe("single \(ok(single && canvasLayers.isEmpty && layer?.backgroundColor == CGColor.black))")
+        await pointSingle("single again upper right", 0.8, 0.2)
+        MacTestHooks.log("canvas: finished")
+        window.performClose(nil)
+    }
     #endif
 
     // MARK: - ウインドウの大きさ
 
-    /// 映像の縦横比が変わったら（最初の映像・ディスプレイの切り替え）、ウインドウを映像の形に合わせる。
-    /// 初回は画面に収まる最大の大きさ、以降はいまの幅を保つ。
-    private func fitWindowToVideo() {
-        guard let size = videoSize, size.width > 0, size.height > 0,
+    /// 映像の縦横比が変わったら（最初の映像・ディスプレイの切り替え・並べ方の変更）、ウインドウを映像の形に合わせる。
+    /// 初回は画面に収まる最大の大きさ、以降はいまの幅を保つ（画面に収まらなければ高さいっぱい）。
+    private func fitWindowToVideo(keepingArea: Bool = false) {
+        guard let size = contentSize, size.width > 0, size.height > 0,
               let window, !window.styleMask.contains(.fullScreen),
               let screen = window.screen ?? NSScreen.main,
               bounds.width > 0, bounds.height > 0
@@ -1167,6 +1639,13 @@ final class RemoteScreenView: NSView {
         var content: CGSize
         if isFirst {
             content = AVMakeRect(aspectRatio: size, insideRect: CGRect(origin: .zero, size: limit)).size
+        } else if keepingArea {
+            // いまの広さのまま形を変える（画面に収まらなければ、収まるいちばん大きな大きさ）
+            let area = bounds.width * bounds.height
+            content = CGSize(width: (area * aspect).squareRoot(), height: (area / aspect).squareRoot())
+            if content.width > limit.width || content.height > limit.height {
+                content = AVMakeRect(aspectRatio: size, insideRect: CGRect(origin: .zero, size: limit)).size
+            }
         } else {
             content = CGSize(width: bounds.width, height: bounds.width / aspect)
             if content.height > limit.height {
@@ -1178,8 +1657,10 @@ final class RemoteScreenView: NSView {
         if isFirst {
             frame.origin = CGPoint(x: visible.midX - frame.width / 2, y: visible.midY - frame.height / 2)
         } else {
-            // 左上の位置を保つ
+            // 左上の位置を保つ。画面からはみ出す分だけ動かして、画面の中に収める（上下に並べて縦に伸びたときなど）
             frame.origin.y = window.frame.maxY - frame.height
+            frame.origin.x = max(min(frame.minX, visible.maxX - frame.width), visible.minX)
+            frame.origin.y = max(min(frame.minY, visible.maxY - frame.height), visible.minY)
         }
         window.setFrame(window.constrainFrameRect(frame, to: screen), display: true, animate: !isFirst)
     }
@@ -1196,7 +1677,7 @@ final class RemoteScreenView: NSView {
 
     /// ウインドウの形が映像の形と合っていなければ、幅と左上の位置を保って合わせ直す
     func refitWindowIfNeeded() {
-        guard let size = videoSize, size.width > 0, size.height > 0, bounds.width > 0, bounds.height > 0 else { return }
+        guard let size = contentSize, size.width > 0, size.height > 0, bounds.width > 0, bounds.height > 0 else { return }
         let shown = bounds.width / bounds.height
         guard abs(shown - size.width / size.height) > 0.01 else { return }
         fittedAspect = shown
@@ -1209,5 +1690,12 @@ final class RemoteScreenView: NSView {
         fittedAspect = nil
         fittedWhileSplit = false
         fitWindowToVideo()
+    }
+}
+
+extension RemoteScreenView: NSViewToolTipOwner {
+    /// 大小に並べているときの、小さく映しているディスプレイのツールチップ
+    func view(_ view: NSView, stringForToolTip tag: NSView.ToolTipTag, point: NSPoint, userData data: UnsafeMutableRawPointer?) -> String {
+        "押すと、このディスプレイを大きく映します（ここへドラッグして離したときも）"
     }
 }

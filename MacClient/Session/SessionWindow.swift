@@ -42,7 +42,7 @@ private struct SessionView: View {
                 session.disconnect()
                 SessionDirectory.shared.unregister(session)
             }
-            .onChange(of: session.separateDisplays) { _, displays in
+            .onChange(of: session.splitDisplays) { _, displays in
                 openDisplayWindows(displays)
             }
     }
@@ -83,12 +83,12 @@ private struct DisplayView: View {
 
     var body: some View {
         SessionScreen(session: session, screens: screens, stream: stream, onDisconnect: { screens.closeSession() })
-            .onAppear { closeIfUnused(session.separateDisplays) }
-            .onChange(of: session.separateDisplays) { _, displays in closeIfUnused(displays) }
+            .onAppear { closeIfUnused(session.splitDisplays) }
+            .onChange(of: session.splitDisplays) { _, displays in closeIfUnused(displays) }
             .onDisappear {
                 // 映している最中に閉じたのは、利用者が閉じたとき。分けるのをやめて、元のウインドウ1つに戻す
                 // （アプリの終了・接続の終わり・表示の切り替えで閉じたときは、選んだ表示を覚えたままにする）
-                guard !MacAppDelegate.isTerminating, session.separateDisplays?.indices.contains(stream) == true else { return }
+                guard !MacAppDelegate.isTerminating, session.splitDisplays?.indices.contains(stream) == true else { return }
                 session.leaveSeparateDisplays()
             }
     }
@@ -154,7 +154,7 @@ private struct SessionScreen: View {
 
     /// ウインドウを分けているあいだは、どのディスプレイのウインドウかを名前に付ける
     private var title: String {
-        guard let displays = session.separateDisplays, displays.indices.contains(stream) else { return session.host.name }
+        guard let displays = session.splitDisplays, displays.indices.contains(stream) else { return session.host.name }
         let number = session.hostStatus?.displays.firstIndex { $0.id == displays[stream] }.map { $0 + 1 } ?? stream + 1
         return "\(session.host.name) — ディスプレイ\(number)"
     }

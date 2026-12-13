@@ -98,6 +98,7 @@ struct ClipboardMenuContent: View {
 /// 画質・音・ディスプレイ・解像度
 struct ViewMenuContent: View {
     let session: RemoteSession?
+    @AppStorage(MacPrefs.Key.canvasArrangement) private var arrangement = DisplayCanvas.Arrangement.automatic
 
     var body: some View {
         if let session {
@@ -109,8 +110,9 @@ struct ViewMenuContent: View {
             Toggle("接続先の音を聞く", isOn: Binding(get: { session.audioEnabled }, set: { session.setAudioEnabled($0) }))
             if let status = session.hostStatus {
                 if status.displays.count > 1 {
-                    let showsAll = status.showsAllDisplays == true
-                    let separate = session.separateDisplays != nil
+                    let separate = session.splitDisplays != nil
+                    // 並べて映している（接続先が1枚に並べた映像か、ディスプレイごとの映像をこちらで1つのウインドウに並べている）
+                    let showsAll = (status.showsAllDisplays == true || session.composedDisplays != nil) && !separate
                     Menu("ディスプレイ") {
                         ForEach(Array(status.displays.enumerated()), id: \.element.id) { index, display in
                             Toggle("\(index + 1)：\(display.name)（\(display.width)×\(display.height)）", isOn: Binding(
@@ -130,9 +132,23 @@ struct ViewMenuContent: View {
                         }
                         if status.supports(.allDisplays) {
                             Toggle("すべて並べて表示", isOn: Binding(
-                                get: { showsAll && !separate },
+                                get: { showsAll },
                                 set: { if $0 { session.selectAllDisplays() } }
                             ))
+                        }
+                        // 接続先がディスプレイごとの映像を送れるときは、並べ方を選べる（選ぶと並べて表示する）
+                        if status.supports(.allDisplays), status.supports(.separateDisplays) {
+                            Picker("並べ方", selection: Binding(
+                                get: { arrangement },
+                                set: { option in
+                                    arrangement = option
+                                    if session.composedDisplays == nil { session.selectAllDisplays() }
+                                }
+                            )) {
+                                ForEach(DisplayCanvas.Arrangement.allCases) { option in
+                                    Text(option.menuTitle(current: nil)).tag(option)
+                                }
+                            }
                         }
                         if status.supports(.separateDisplays) {
                             Toggle("ディスプレイごとにウインドウを分ける", isOn: Binding(

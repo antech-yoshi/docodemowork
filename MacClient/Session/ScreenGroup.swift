@@ -54,6 +54,8 @@ final class ScreenGroup: ObservableObject {
 
     /// ウインドウを分けて映しているか
     private(set) var isSplit = false
+    /// 「並べる」で1つのウインドウに並べて映しているときの、実際の置き方（自動のときに左右・上下のどちらになったか。ツールバーに出す）
+    @Published private(set) var canvasPlacement: DisplayCanvas.Placement?
     /// 分け始めたときに決めた置き場所（映像の番号ごと）
     private var plan: [Int: CGRect] = [:]
     /// 置き終えたウインドウ（そのあと利用者が動かした場所は、勝手に戻さない）
@@ -85,11 +87,21 @@ final class ScreenGroup: ObservableObject {
         self.closeSession = closeSession
         guard self.session !== session else { return }
         self.session = session
-        // 値が書き換わったあとで受け取る（ウインドウを動かしているあいだに、画面の更新が割り込まないように）
-        subscription = session.$separateDisplays
+        // 値が書き換わったあとで受け取る（ウインドウを動かしているあいだに、画面の更新が割り込まないように）。
+        // ディスプレイごとの映像は「並べる」でも受け取るので、ウインドウを分けるのは、分ける表示を選んでいるときだけ
+        subscription = Publishers.CombineLatest(session.$separateDisplays, session.$preferredLayout)
+            .map { displays, layout in layout == .separate ? displays : nil }
             .removeDuplicates()
             .receive(on: DispatchQueue.main)
             .sink { [weak self] displays in self?.splitChanged(displays) }
+    }
+
+    /// 元のウインドウの画面が、並べて映す置き方を決めた・やめたとき
+    func noteCanvas(_ canvas: DisplayCanvas?) {
+        let placement = canvas?.placement
+        guard placement != canvasPlacement else { return }
+        // 画面の更新の途中で知らせることがあるので、あとで書き換える
+        DispatchQueue.main.async { [weak self] in self?.canvasPlacement = placement }
     }
 
     // MARK: - 画面の登録
@@ -168,7 +180,7 @@ final class ScreenGroup: ObservableObject {
 
     /// 接続先のディスプレイを映しているウインドウを前に出す
     func focus(displayID: UInt32) {
-        guard let stream = session?.separateDisplays?.firstIndex(of: displayID) else { return }
+        guard let stream = session?.splitDisplays?.firstIndex(of: displayID) else { return }
         screen(forStream: stream)?.window?.makeKeyAndOrderFront(nil)
     }
 
@@ -361,7 +373,7 @@ final class ScreenGroup: ObservableObject {
     /// 利用者がウインドウを動かしたら、すべてのウインドウのいまの場所を覚える（こちらで置いたままなら覚えない）
     private func save(_ stream: Int) {
         pendingSaves.remove(stream)
-        guard isSplit, let session, let displays = session.separateDisplays,
+        guard isSplit, let session, let displays = session.splitDisplays,
               let window = slots[stream]?.view?.window, !window.styleMask.contains(.fullScreen)
         else { return }
         if let planned = plan[stream], Self.isClose(window.frame, planned) { return }

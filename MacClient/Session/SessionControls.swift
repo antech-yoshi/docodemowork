@@ -3,19 +3,23 @@ import RemoteCore
 import SwiftUI
 
 /// 接続先のディスプレイを、番号つきのディスプレイのボタンで1回押すだけで切り替える（ディスプレイが2枚以上のときだけ出す）。
-/// 「並べる」ボタンで、すべてのディスプレイを配置どおりに1つのウインドウへ並べて映す。
+/// 「並べる」ボタンで、すべてのディスプレイを1つのウインドウへ並べて映す。接続先がディスプレイごとの映像を送れるときは、
+/// 並べているあいだ隣に「並べ方」のボタンを出す（自動・左右・上下・大小）。
 /// 「分ける」ボタンで、ディスプレイごとにウインドウを分けて映す（それぞれ1枚ぶんの大きさ。もう一度押すと1つのウインドウに戻る）。
 /// 分けているあいだの番号のボタンは、そのディスプレイのウインドウを前に出す。
 struct DisplaySwitcher: View {
     @ObservedObject var session: RemoteSession
     /// 同じ接続のウインドウたちと、このウインドウが映している映像の番号（ウインドウを分けているときに使う）
-    let screens: ScreenGroup
+    @ObservedObject var screens: ScreenGroup
     let stream: Int
+    @AppStorage(MacPrefs.Key.canvasArrangement) private var arrangement = DisplayCanvas.Arrangement.automatic
 
     var body: some View {
         if let status = session.hostStatus, status.displays.count > 1 {
-            let showsAll = status.showsAllDisplays == true
-            let separate = session.separateDisplays
+            let separate = session.splitDisplays
+            let composed = session.composedDisplays != nil
+            // 並べて映している（接続先が1枚に並べた映像か、ディスプレイごとの映像をこちらで1つのウインドウに並べている）
+            let showsAll = (status.showsAllDisplays == true || composed) && separate == nil
             HStack(spacing: 4) {
                 ForEach(Array(status.displays.enumerated()), id: \.element.id) { index, display in
                     let name = "ディスプレイ\(index + 1)：\(display.name)（\(display.width)×\(display.height)）"
@@ -43,14 +47,19 @@ struct DisplaySwitcher: View {
                 }
                 if status.supports(.allDisplays) {
                     switcherButton(
-                        active: showsAll && separate == nil,
-                        help: "すべてのディスプレイを1つのウインドウに並べて表示（ウインドウをディスプレイ間で動かせます）"
+                        active: showsAll,
+                        help: status.supports(.separateDisplays)
+                            ? "すべてのディスプレイを1つのウインドウに並べて表示（並べ方は左右・上下・大小から選べます。ウインドウをディスプレイ間で動かせます）"
+                            : "すべてのディスプレイを1つのウインドウに並べて表示（ウインドウをディスプレイ間で動かせます）"
                     ) {
                         session.selectAllDisplays()
                     } icon: {
                         Image(systemName: "display.2")
                             .font(.system(size: 16))
                     }
+                }
+                if composed {
+                    arrangementMenu
                 }
                 if status.supports(.separateDisplays) {
                     switcherButton(
@@ -75,6 +84,30 @@ struct DisplaySwitcher: View {
         }
     }
 
+    /// 並べ方を選ぶボタン（並べているあいだだけ出す）。絵は、いまの並べ方
+    private var arrangementMenu: some View {
+        Menu {
+            Picker("並べ方", selection: $arrangement) {
+                ForEach(DisplayCanvas.Arrangement.allCases) { option in
+                    Label(option.menuTitle(current: screens.canvasPlacement), systemImage: option.symbolName).tag(option)
+                }
+            }
+            .pickerStyle(.inline)
+            .labelsHidden()
+        } label: {
+            Image(systemName: (screens.canvasPlacement ?? .row).symbolName)
+                .font(.system(size: 15))
+                .frame(width: 32, height: 26)
+                .contentShape(Rectangle())
+        }
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .focusable(false)
+        .help("並べ方を選ぶ（いまは\(arrangement.menuTitle(current: screens.canvasPlacement))）")
+        .accessibilityLabel("並べ方")
+    }
+
     /// - Parameter pressesWhenActive: 選ばれているときに押しても action を呼ぶか（押すたびに入・切を切り替えるボタン）
     private func switcherButton(
         active: Bool, pressesWhenActive: Bool = false, help: String, action: @escaping () -> Void, @ViewBuilder icon: () -> some View
@@ -93,6 +126,45 @@ struct DisplaySwitcher: View {
         .help(help)
         .accessibilityLabel(help)
         .accessibilityAddTraits(active ? .isSelected : [])
+    }
+}
+
+extension DisplayCanvas.Arrangement {
+    /// メニューに出す名前。自動のときは、いまどちらに並んでいるかも出す
+    func menuTitle(current placement: DisplayCanvas.Placement?) -> String {
+        switch self {
+        case .automatic: placement.map { "自動（いまは\($0.shortName)）" } ?? "自動（大きく映る向き）"
+        case .row: "左右に並べる"
+        case .column: "上下に並べる"
+        case .focus: "大小に並べる（小さい方を押すと入れ替え）"
+        }
+    }
+
+    var symbolName: String {
+        switch self {
+        case .automatic: "wand.and.stars"
+        case .row: "rectangle.split.2x1"
+        case .column: "rectangle.split.1x2"
+        case .focus: "squares.below.rectangle"
+        }
+    }
+}
+
+extension DisplayCanvas.Placement {
+    var shortName: String {
+        switch self {
+        case .row: "左右"
+        case .column: "上下"
+        case .focusBelow, .focusRight: "大小"
+        }
+    }
+
+    var symbolName: String {
+        switch self {
+        case .row: "rectangle.split.2x1"
+        case .column: "rectangle.split.1x2"
+        case .focusBelow, .focusRight: "squares.below.rectangle"
+        }
     }
 }
 

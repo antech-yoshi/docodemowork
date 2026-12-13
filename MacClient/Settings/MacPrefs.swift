@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import RemoteCore
 
 /// Mac 版だけの設定（iPhone 版と共通の設定は ClientPrefs）
 enum MacPrefs {
@@ -7,6 +8,10 @@ enum MacPrefs {
         static let pointerStyle = "mac.pointerStyle"
         static let forwardCommandShortcuts = "mac.forwardCommandShortcuts"
         static func splitFrames(_ hostID: UUID) -> String { "mac.splitFrames.\(hostID.uuidString)" }
+        /// 「並べる」で1つのウインドウに並べるときの並べ方（どの接続先でも同じ）
+        static let canvasArrangement = "mac.canvasArrangement"
+        /// 「大小に並べる」で大きく映すディスプレイ（接続先ごと）
+        static func canvasFocus(_ hostID: UUID) -> String { "mac.canvasFocus.\(hostID.uuidString)" }
     }
 
     /// 接続先の画面の上に出す、この Mac のポインター
@@ -60,7 +65,23 @@ enum MacPrefs {
         UserDefaults.standard.register(defaults: [
             Key.pointerStyle: PointerStyle.dot.rawValue,
             Key.forwardCommandShortcuts: true,
+            Key.canvasArrangement: DisplayCanvas.Arrangement.automatic.rawValue,
         ])
+    }
+
+    // MARK: - 「並べる」の並べ方
+
+    static var canvasArrangement: DisplayCanvas.Arrangement {
+        get { DisplayCanvas.Arrangement(rawValue: UserDefaults.standard.string(forKey: Key.canvasArrangement) ?? "") ?? .automatic }
+        set { UserDefaults.standard.set(newValue.rawValue, forKey: Key.canvasArrangement) }
+    }
+
+    static func canvasFocus(for hostID: UUID) -> UInt32? {
+        (UserDefaults.standard.object(forKey: Key.canvasFocus(hostID)) as? NSNumber).map(\.uint32Value)
+    }
+
+    static func setCanvasFocus(_ displayID: UInt32, for hostID: UUID) {
+        UserDefaults.standard.set(NSNumber(value: displayID), forKey: Key.canvasFocus(hostID))
     }
 
     static var pointerStyle: PointerStyle {

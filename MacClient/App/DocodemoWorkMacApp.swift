@@ -64,6 +64,12 @@ final class MacAppDelegate: NSObject, NSApplicationDelegate {
     /// 終了の途中か（終了でウインドウが閉じるのを、利用者が閉じたものと取り違えないために見る）
     @MainActor private(set) static var isTerminating = false
 
+    #if DEBUG
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        MainActor.assumeIsolated { MacTestHooks.keepWindowsOnTestScreen() }
+    }
+    #endif
+
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         MainActor.assumeIsolated { Self.isTerminating = true }
         return .terminateNow
