@@ -6,6 +6,9 @@
 #             （2回目からは zip だけ送ればよい）
 #   受け取る側: bash ~/Downloads/update-mac-client.sh [zip のパス]
 #
+# アプリの「アップデートを確認」で入れ替えた版を前の版に戻すときも、アプリが残した
+# ~/Library/Application Support/DocodemoWork/DocodemoWorkMac-previous.zip を渡して使える。
+#
 # 次の順で進める。
 #   1. 新しいアプリを展開して署名を確かめる（ここで止まっても、動いているアプリには触れない）
 #   2. 署名が今のアプリと違えば中止する（登録した Mac の身元鍵をキーチェーンから読むときに確認が出たり、

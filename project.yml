@@ -84,6 +84,11 @@ targets:
         CODE_SIGN_IDENTITY: Apple Development
         ENABLE_HARDENED_RUNTIME: YES
         ENABLE_APP_SANDBOX: NO
+        # もとにしたコミットと、「アップデートを確認」で見に行く GitHub のリポジトリ（owner/name）。
+        # scripts/install-mac-client.sh が組み立てるときに、版の番号（CURRENT_PROJECT_VERSION）と一緒に入れる。
+        # Xcode から動かす開発版は空のまま（新しい版は探さない）
+        DOCODEMO_COMMIT: ""
+        DOCODEMO_UPDATE_REPOSITORY: ""
 
   # Mac ホスト（メニューバー常駐）
   DocodemoWorkHost:

@@ -30,6 +30,13 @@ import os
 ///                          入れ替わるかを確かめる。最後に 分ける → 並べる → 1枚 と切り替えて、映像の層の持ち主と映像の大きさを出し、
 ///                          ウインドウを閉じる（並べ方の設定は元に戻す）。toggle を含めると、1枚の表示でつないでから「並べる」を押して始める
 ///   -testWindowScreen 2    このアプリのウインドウを、手元の左から2枚目の画面に置く（同じ Mac を使っている人の邪魔をしないように）
+///   -testUpdateAPI http://127.0.0.1:47811
+///                          新しい版を、GitHub の代わりにこの URL（GitHub の API と同じ形で答える試しのサーバー）へ探しに行く
+///   -testUpdateRepository example/docodemowork   そのとき見に行くリポジトリ（省くと example/docodemowork）
+///   -testUpdateToken test-token                  キーチェーンや gh の代わりに使うトークン（"" ならトークンなし）
+///   -testUpdateScript check  起動したら「アップデートを確認…」を押したのと同じように確かめ、経過をログに出す。
+///                          install を含めると、新しい版があれば「更新して再起動」まで進める
+///                          （起動し直すときは、-testUpdateScript 以外の -test… の引数を引き継ぐ）
 enum MacTestHooks {
     static var autoPair: Bool { UserDefaults.standard.bool(forKey: "testAutoPair") }
     static var autoConnect: Bool { UserDefaults.standard.bool(forKey: "testAutoConnect") }
@@ -42,6 +49,10 @@ enum MacTestHooks {
     static var probe: String? { UserDefaults.standard.string(forKey: "testProbe") }
     static var canvasScript: String? { UserDefaults.standard.string(forKey: "testCanvasScript") }
     static var windowScreen: Int { UserDefaults.standard.integer(forKey: "testWindowScreen") }
+    static var updateAPI: URL? { UserDefaults.standard.string(forKey: "testUpdateAPI").flatMap(URL.init(string:)) }
+    static var updateRepository: String? { UserDefaults.standard.string(forKey: "testUpdateRepository") }
+    static var updateToken: String? { UserDefaults.standard.string(forKey: "testUpdateToken") }
+    static var updateScript: String? { UserDefaults.standard.string(forKey: "testUpdateScript") }
 
     private static let logger = Logger(subsystem: "technology.ansung.DocodemoWorkMac", category: "test")
 

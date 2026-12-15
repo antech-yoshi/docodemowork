@@ -22,6 +22,9 @@ struct DocodemoWorkMacApp: App {
         }
         .defaultSize(width: 480, height: 420)
         .commands {
+            CommandGroup(after: .appInfo) {
+                UpdateMenuItem(updater: .shared)
+            }
             // 接続ウインドウは一覧から開く（「新規ウインドウ」で空の接続ウインドウを作らせない）
             CommandGroup(replacing: .newItem) {}
             SessionCommands()
@@ -54,6 +57,16 @@ struct DocodemoWorkMacApp: App {
     }
 }
 
+/// メニューの「どこでもワーク」>「アップデートを確認…」
+private struct UpdateMenuItem: View {
+    @ObservedObject var updater: Updater
+
+    var body: some View {
+        Button("アップデートを確認…") { updater.checkNow() }
+            .disabled(!updater.canCheck)
+    }
+}
+
 enum WindowID {
     static let hosts = "hosts"
     static let session = "session"
@@ -64,11 +77,15 @@ final class MacAppDelegate: NSObject, NSApplicationDelegate {
     /// 終了の途中か（終了でウインドウが閉じるのを、利用者が閉じたものと取り違えないために見る）
     @MainActor private(set) static var isTerminating = false
 
-    #if DEBUG
     func applicationDidFinishLaunching(_ notification: Notification) {
-        MainActor.assumeIsolated { MacTestHooks.keepWindowsOnTestScreen() }
+        MainActor.assumeIsolated {
+            #if DEBUG
+            MacTestHooks.keepWindowsOnTestScreen()
+            #endif
+            // 新しい版を確かめ始める（入れ替えて起動し直したところなら「更新しました」を出す）
+            Updater.shared.start()
+        }
     }
-    #endif
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         MainActor.assumeIsolated { Self.isTerminating = true }

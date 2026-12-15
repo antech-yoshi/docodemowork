@@ -66,6 +66,7 @@ enum MacPrefs {
             Key.pointerStyle: PointerStyle.dot.rawValue,
             Key.forwardCommandShortcuts: true,
             Key.canvasArrangement: DisplayCanvas.Arrangement.automatic.rawValue,
+            UpdateKey.automatic: true,
         ])
     }
 

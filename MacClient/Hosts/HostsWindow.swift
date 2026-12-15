@@ -72,6 +72,7 @@ struct HostsWindow: View {
         } message: {
             Text(model.alertMessage ?? "")
         }
+        .onAppear(perform: reconnectAfterUpdate)
         .onChange(of: model.pendingPairingLink) { _, link in
             // ペアリング用のリンク（docodemowork://pair?...）を開いたとき
             guard let link else { return }
@@ -101,6 +102,17 @@ struct HostsWindow: View {
         connect(host)
     }
     #endif
+
+    /// 新しい版に入れ替えて起動し直したら、入れ替える前に接続していた Mac につなぎ直す
+    private func reconnectAfterUpdate() {
+        for id in Updater.shared.takeHostsToReopen() {
+            guard let host = host(id) else { continue }
+            #if DEBUG
+            MacTestHooks.log("update: reconnecting to \(host.name)")
+            #endif
+            connect(host)
+        }
+    }
 
     private func host(_ id: SavedHost.ID?) -> SavedHost? {
         id.flatMap { id in model.hosts.first { $0.id == id } }

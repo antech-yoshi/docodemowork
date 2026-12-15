@@ -14,5 +14,11 @@
 			</array>
 		</dict>
 	</array>
+	<!-- 版のもとにしたコミット（scripts/install-mac-client.sh が入れる。開発版は空） -->
+	<key>DocodemoWorkCommit</key>
+	<string>$(DOCODEMO_COMMIT)</string>
+	<!-- 「アップデートを確認」で見に行く GitHub のリポジトリ（owner/name。開発版は空） -->
+	<key>DocodemoWorkUpdateRepository</key>
+	<string>$(DOCODEMO_UPDATE_REPOSITORY)</string>
 </dict>
 </plist>
