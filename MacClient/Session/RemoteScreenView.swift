@@ -454,7 +454,7 @@ final class RemoteScreenView: NSView {
               let released = canvasTarget(at: convert(event.locationInWindow, from: nil))?.id,
               released != pressedOn, released != focus
         else { return }
-        // 離したことが接続先で済んでから入れ替える
+        // 離したことが接続先で済んでから大きくする
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { [weak self] in self?.enlarge(released) }
     }
 
@@ -823,7 +823,7 @@ final class RemoteScreenView: NSView {
         return true
     }
 
-    /// 並べ方（自動のときの左右・上下、大小のときの小さいディスプレイの置き場所）を決めるときの、映せる範囲の大きさ。
+    /// 並べ方が自動のとき、左右と上下のどちらにするかを決めるための、映せる範囲の大きさ。
     /// 全画面ではこの画面の大きさ。ウインドウでは、ウインドウを広げられるいっぱいの大きさ
     /// （ウインドウは並べた形に合わせて大きさを変えるので、いまのウインドウの形では決めない）。
     private var arrangementContainer: CGSize {
@@ -874,10 +874,11 @@ final class RemoteScreenView: NSView {
         ))
     }
 
-    /// 大小に並べているとき、小さく映しているディスプレイを押したら、そのディスプレイを大きく映す（押したことは接続先へ送らない）
+    /// 大小に並べているとき、小さく映しているディスプレイを押したら、並ぶ場所はそのままで、そのディスプレイを大きく映す
+    /// （押したことは接続先へ送らない）
     private func enlargeIfSmall(_ event: NSEvent) -> Bool {
         guard let focus = canvas?.focus else { return false }
-        // 大きくした直後のダブルクリックの2回目は、入れ替わったあとの映像を押してしまわないように送らない
+        // 大きくした直後のダブルクリックの2回目は、大きさが変わったあとの、ねらいと違うところを押してしまわないように送らない
         if event.clickCount > 1, CACurrentMediaTime() - enlargedAt < NSEvent.doubleClickInterval { return true }
         guard let target = canvasTarget(at: convert(event.locationInWindow, from: nil)), target.id != focus else { return false }
         enlarge(target.id)
@@ -1507,6 +1508,21 @@ final class RemoteScreenView: NSView {
             )!
         }
         func center(_ rect: CGRect) -> CGPoint { CGPoint(x: rect.midX, y: rect.midY) }
+        /// ディスプレイが、接続先の配置の順に、左から右（上下に並べるときは上から下）へ、重ならずに画面の中へ並んでいるか
+        func inPlace() -> Bool {
+            guard let canvas else { return false }
+            let rects = displayOrder().compactMap(tileRect)
+            let vertical = canvas.placement == .column || canvas.placement == .focusColumn
+            // 映像の層も、その場所に置いてあるか
+            let layersMatch = canvasDisplays.enumerated().allSatisfy { index, id in
+                guard let rect = tileRect(id), let frame = (index == 0 ? displayLayer : canvasLayers[index])?.frame else { return false }
+                return abs(frame.minX - rect.minX) < 1 && abs(frame.minY - rect.minY) < 1
+                    && abs(frame.width - rect.width) < 1 && abs(frame.height - rect.height) < 1
+            }
+            return layersMatch && rects.count == canvas.tiles.count
+                && rects.allSatisfy { bounds.insetBy(dx: -1, dy: -1).contains($0) }
+                && zip(rects, rects.dropFirst()).allSatisfy { vertical ? $1.maxY < $0.minY : $0.maxX < $1.minX }
+        }
         /// 1枚の表示で、映像の上の位置（割合。左上が原点）を指す（テスト用ホストは、映しているディスプレイに対する割合で知らせてくる）
         func pointSingle(_ label: String, _ x: CGFloat, _ y: CGFloat) async {
             let rect = videoRect
@@ -1530,12 +1546,15 @@ final class RemoteScreenView: NSView {
         describe("composed")
 
         // 2. 並べ方ごとに、置き方とポインターの行き先
-        for arrangement in [DisplayCanvas.Arrangement.row, .column, .focus, .automatic] {
+        for arrangement in [DisplayCanvas.Arrangement.row, .column, .focusRow, .focusColumn, .automatic] {
             MacPrefs.canvasArrangement = arrangement
-            _ = await wait(seconds: 3) { self.canvas.map { arrangement == .automatic || $0.placement.rawValue.hasPrefix(arrangement == .focus ? "focus" : arrangement.rawValue) } ?? false }
+            _ = await wait(seconds: 3) { self.canvas.map { arrangement.placement == nil || $0.placement == arrangement.placement } ?? false }
             await pause(1.5)
             describe("arranged \(arrangement.rawValue)")
             guard let canvas else { continue }
+            if let placement = arrangement.placement {
+                MacTestHooks.log("canvas: placement \(canvas.placement.rawValue) \(ok(canvas.placement == placement && inPlace()))")
+            }
             for tile in canvas.tiles {
                 guard let rect = tileRect(tile.id) else { continue }
                 await point("center of \(tile.id)", center(rect), expect: expected(tile.id, 0.5, 0.5))
@@ -1551,19 +1570,23 @@ final class RemoteScreenView: NSView {
                     await point("gap below \(canvas.tiles[0].id)", gapPoint, expect: expected(canvas.tiles[0].id, 0.5, 1))
                 }
             }
-            if canvas.placement == .focusBelow || canvas.placement == .focusRight, let focus = canvas.focus,
+            if let focus = canvas.focus,
                let small = canvas.tiles.first(where: { $0.id != focus }), let smallRect = tileRect(small.id) {
-                // 3. 小さい方を押すと入れ替わる（押したことは送らない）。続けて押した2回目も送らない
+                // 3. 小さい方を押すと、場所はそのままで大きくなる（押したことは送らない）。続けて押した2回目も送らない
                 mouseDown(with: mouse(.leftMouseDown, center(smallRect)))
                 mouseUp(with: mouse(.leftMouseUp, center(smallRect)))
-                let swapped = await wait(seconds: 3) { self.canvas?.focus == small.id }
-                MacTestHooks.log("canvas: click small \(small.id) -> focus=\(self.canvas?.focus.map(String.init) ?? "-") \(ok(swapped))")
+                let enlarged = await wait(seconds: 3) { self.canvas?.focus == small.id }
+                MacTestHooks.log("canvas: click small \(small.id) -> focus=\(self.canvas?.focus.map(String.init) ?? "-") \(ok(enlarged))")
                 mouseDown(with: mouse(.leftMouseDown, center(smallRect), clicks: 2))
                 let swallowed = pressedButtons.isEmpty
                 mouseUp(with: mouse(.leftMouseUp, center(smallRect), clicks: 2))
                 MacTestHooks.log("canvas: second click of a double click not sent \(ok(swallowed && self.canvas?.focus == small.id))")
                 await pause(1.5)
                 describe("after click")
+                let grown = tileRect(small.id) ?? .zero
+                MacTestHooks.log(
+                    "canvas: \(small.id) grew in place \(ok(inPlace() && grown.contains(center(smallRect)) && grown.width > smallRect.width * 1.9))"
+                )
                 // 4. 大きい方から小さい方へ運んで離すと、運んだ先が大きくなる
                 if let big = tileRect(small.id), let other = self.canvas?.tiles.first(where: { $0.id != small.id }),
                    let target = tileRect(other.id) {
@@ -1584,6 +1607,7 @@ final class RemoteScreenView: NSView {
                     )
                     await pause(1.5)
                     describe("after drag")
+                    MacTestHooks.log("canvas: \(other.id) grew in place \(ok(inPlace() && (tileRect(other.id)?.contains(end) ?? false)))")
                 }
             }
         }

@@ -62,47 +62,79 @@ final class DisplayCanvasTests: XCTestCase {
         XCTAssertEqual(try layout([left, right], .automatic, container: .zero).placement, .row)
     }
 
-    func testFocusShowsOneDisplayLargeAndTheOtherSmallBelow() throws {
-        let canvas = try layout([left, right], .focus, container: laptopFullScreen)
-        XCTAssertEqual(canvas.placement, .focusBelow)
+    func testFocusColumnShowsOneDisplayLargeAndTheOtherSmallBelow() throws {
+        let canvas = try layout([left, right], .focusColumn, container: laptopFullScreen)
+        XCTAssertEqual(canvas.placement, .focusColumn)
         XCTAssertEqual(canvas.focus, 1, "選んでいなければ左のディスプレイを大きく映す")
         XCTAssertEqual(canvas.tiles[0], DisplayCanvas.Tile(id: 1, frame: CGRect(x: 0, y: 0, width: 1920, height: 1080)))
-        XCTAssertEqual(canvas.tiles[1].id, 2)
-        XCTAssertEqual(canvas.tiles[1].frame.size, CGSize(width: 960, height: 540))
-        XCTAssertEqual(canvas.tiles[1].frame.minY, 1080 + DisplayCanvas.gap)
-        XCTAssertEqual(canvas.tiles[1].frame.midX, 960, "小さいディスプレイは左右の中央")
+        XCTAssertEqual(canvas.tiles[1], DisplayCanvas.Tile(id: 2, frame: CGRect(
+            x: 480, y: 1080 + DisplayCanvas.gap, width: 960, height: 540
+        )), "小さいディスプレイは左右の中央")
+        XCTAssertEqual(canvas.size, CGSize(width: 1920, height: 1080 + DisplayCanvas.gap + 540))
         // 大きく映すディスプレイは、左右に並べたときより 4 割以上大きい
         let row = try layout([left, right], .row, container: laptopFullScreen)
         XCTAssertGreaterThan(try shownWidth(canvas, 1, in: laptopFullScreen), try shownWidth(row, 1, in: laptopFullScreen) * 1.4)
     }
 
-    func testFocusFollowsTheChosenDisplay() throws {
-        let canvas = try layout([left, right], .focus, focus: 2, container: laptopFullScreen)
-        XCTAssertEqual(canvas.focus, 2)
-        XCTAssertEqual(canvas.tiles[0].id, 2)
-        XCTAssertEqual(canvas.tiles[0].frame.size, CGSize(width: 1920, height: 1080))
-        XCTAssertEqual(canvas.tiles[1].id, 1)
-        // 見つからないディスプレイを選んでいたら、左のディスプレイ
-        XCTAssertEqual(try layout([left, right], .focus, focus: 99, container: laptopFullScreen).focus, 1)
+    func testFocusRowShowsOneDisplayLargeAndTheOtherSmallBeside() throws {
+        let canvas = try layout([left, right], .focusRow, container: laptopFullScreen)
+        XCTAssertEqual(canvas.placement, .focusRow, "縦に余裕のある画面でも、選んだとおり左右に並べる")
+        XCTAssertEqual(canvas.focus, 1)
+        XCTAssertEqual(canvas.tiles[0], DisplayCanvas.Tile(id: 1, frame: CGRect(x: 0, y: 0, width: 1920, height: 1080)))
+        XCTAssertEqual(canvas.tiles[1], DisplayCanvas.Tile(id: 2, frame: CGRect(
+            x: 1920 + DisplayCanvas.gap, y: 270, width: 960, height: 540
+        )), "小さいディスプレイは上下の中央")
+        XCTAssertEqual(canvas.size, CGSize(width: 1920 + DisplayCanvas.gap + 960, height: 1080))
+        // 大きく映すディスプレイは、左右に同じ大きさで並べたときより 3 割以上大きい
+        let row = try layout([left, right], .row, container: laptopFullScreen)
+        XCTAssertGreaterThan(try shownWidth(canvas, 1, in: laptopFullScreen), try shownWidth(row, 1, in: laptopFullScreen) * 1.3)
     }
 
-    func testFocusPutsSmallDisplaysOnTheRightOfAVeryWideScreen() throws {
-        let canvas = try layout([left, right], .focus, container: CGSize(width: 3000, height: 1000))
-        XCTAssertEqual(canvas.placement, .focusRight)
-        XCTAssertEqual(canvas.tiles[1].frame.minX, 1920 + DisplayCanvas.gap)
-        XCTAssertEqual(canvas.tiles[1].frame.midY, 540, "小さいディスプレイは上下の中央")
+    func testChoosingAnotherDisplayEnlargesItWithoutChangingPlaces() throws {
+        // 左右：右のディスプレイは右のまま大きくなる
+        let row = try layout([left, right], .focusRow, focus: 2, container: laptopFullScreen)
+        XCTAssertEqual(row.focus, 2)
+        XCTAssertEqual(row.tiles, [
+            DisplayCanvas.Tile(id: 1, frame: CGRect(x: 0, y: 270, width: 960, height: 540)),
+            DisplayCanvas.Tile(id: 2, frame: CGRect(x: 960 + DisplayCanvas.gap, y: 0, width: 1920, height: 1080)),
+        ])
+        // 上下：下のディスプレイは下のまま大きくなる
+        let column = try layout([left, right], .focusColumn, focus: 2, container: laptopFullScreen)
+        XCTAssertEqual(column.focus, 2)
+        XCTAssertEqual(column.tiles, [
+            DisplayCanvas.Tile(id: 1, frame: CGRect(x: 480, y: 0, width: 960, height: 540)),
+            DisplayCanvas.Tile(id: 2, frame: CGRect(x: 0, y: 540 + DisplayCanvas.gap, width: 1920, height: 1080)),
+        ])
+        for arrangement in [DisplayCanvas.Arrangement.focusRow, .focusColumn] {
+            let before = try layout([left, right], arrangement, focus: 1, container: laptopFullScreen)
+            let after = try layout([left, right], arrangement, focus: 2, container: laptopFullScreen)
+            XCTAssertEqual(before.size, after.size, "同じ大きさのディスプレイなら、全体の大きさ（ウインドウの形）も変わらない")
+            // 押したところ（小さかったときの範囲）は、大きくなったあともそのディスプレイの上にある
+            let pressed = try XCTUnwrap(before.tiles.first { $0.id == 2 }).frame
+            let enlarged = try XCTUnwrap(after.tiles.first { $0.id == 2 }).frame
+            XCTAssertTrue(enlarged.contains(pressed))
+            // 見つからないディスプレイを選んでいたら、左のディスプレイ
+            XCTAssertEqual(try layout([left, right], arrangement, focus: 99, container: laptopFullScreen).focus, 1)
+        }
     }
 
-    func testFocusWithThreeDisplaysCentersTheMainDisplayOverTheStrip() throws {
+    func testFocusWithThreeDisplaysKeepsTheirOrder() throws {
         let third = DisplayCanvas.Display(id: 3, size: CGSize(width: 1920, height: 1080), origin: CGPoint(x: 3840, y: 0))
-        let canvas = try layout([left, right, third], .focus, container: laptopFullScreen)
-        XCTAssertEqual(canvas.placement, .focusBelow)
-        XCTAssertEqual(canvas.tiles.map(\.id), [1, 2, 3])
-        // 小さい2枚の列（960 + 16 + 960）の方が大きいディスプレイより広い
-        XCTAssertEqual(canvas.size.width, 1936)
-        XCTAssertEqual(canvas.tiles[0].frame.minX, 8)
-        XCTAssertEqual(canvas.tiles[1].frame.minX, 0)
-        XCTAssertEqual(canvas.tiles[2].frame.minX, 960 + DisplayCanvas.gap)
+        let row = try layout([third, left, right], .focusRow, focus: 2, container: laptopFullScreen)
+        XCTAssertEqual(row.tiles.map(\.id), [1, 2, 3])
+        XCTAssertEqual(row.tiles.map(\.frame.minX), [0, 960 + DisplayCanvas.gap, 960 + 1920 + DisplayCanvas.gap * 2])
+        XCTAssertEqual(row.tiles.map(\.frame.width), [960, 1920, 960])
+        XCTAssertEqual(row.size, CGSize(width: 3840 + DisplayCanvas.gap * 2, height: 1080))
+        let column = try layout([third, left, right], .focusColumn, focus: 3, container: laptopFullScreen)
+        XCTAssertEqual(column.tiles.map(\.id), [1, 2, 3])
+        XCTAssertEqual(column.tiles.map(\.frame.height), [540, 540, 1080])
+        XCTAssertEqual(column.size, CGSize(width: 1920, height: 2160 + DisplayCanvas.gap * 2))
+    }
+
+    func testTheOldFocusSettingBecomesTheVerticalOne() {
+        // 左右と上下に分ける前に「大小に並べる」を選んでいた設定は、上下の大小として読む
+        XCTAssertEqual(DisplayCanvas.Arrangement(rawValue: "focus"), .focusColumn)
+        XCTAssertEqual(DisplayCanvas.Arrangement(rawValue: "focusRow"), .focusRow)
     }
 
     func testDisplaysOfDifferentSizesAreCenteredAndOrderedByPosition() throws {
@@ -119,9 +151,12 @@ final class DisplayCanvasTests: XCTestCase {
     }
 
     func testSingleAndNoDisplays() throws {
-        let single = try layout([left], .focus, container: laptopFullScreen)
-        XCTAssertEqual(single.tiles, [DisplayCanvas.Tile(id: 1, frame: CGRect(x: 0, y: 0, width: 1920, height: 1080))])
-        XCTAssertEqual(single.size, CGSize(width: 1920, height: 1080))
+        for arrangement in DisplayCanvas.Arrangement.allCases {
+            let single = try layout([left], arrangement, container: laptopFullScreen)
+            XCTAssertEqual(single.tiles, [DisplayCanvas.Tile(id: 1, frame: CGRect(x: 0, y: 0, width: 1920, height: 1080))])
+            XCTAssertEqual(single.size, CGSize(width: 1920, height: 1080))
+            XCTAssertNil(single.focus)
+        }
         XCTAssertNil(DisplayCanvas.layout([], arrangement: .row, container: laptopFullScreen))
         let empty = DisplayCanvas.Display(id: 5, size: .zero, origin: .zero)
         XCTAssertNil(DisplayCanvas.layout([empty], arrangement: .column, container: laptopFullScreen))
@@ -155,7 +190,7 @@ final class DisplayCanvasTests: XCTestCase {
         XCTAssertEqual(outside.id, 1)
         XCTAssertEqual(outside.position, .zero)
         // 大小の並べ方で、小さいディスプレイの横の空いたところ：小さいディスプレイの端
-        let focus = try layout([left, right], .focus, container: laptopFullScreen)
+        let focus = try layout([left, right], .focusColumn, container: laptopFullScreen)
         let beside = try XCTUnwrap(focus.locate(CGPoint(x: 1500, y: 1080 + DisplayCanvas.gap + 270)))
         XCTAssertEqual(beside.id, 2)
         XCTAssertEqual(beside.position.x, 1)

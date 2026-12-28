@@ -136,17 +136,13 @@ extension DisplayCanvas.Arrangement {
         case .automatic: placement.map { "自動（いまは\($0.shortName)）" } ?? "自動（大きく映る向き）"
         case .row: "左右に並べる"
         case .column: "上下に並べる"
-        case .focus: "大小に並べる（小さい方を押すと入れ替え）"
+        case .focusRow: "大小に並べる・左右（押した方を大きく）"
+        case .focusColumn: "大小に並べる・上下（押した方を大きく）"
         }
     }
 
     var symbolName: String {
-        switch self {
-        case .automatic: "wand.and.stars"
-        case .row: "rectangle.split.2x1"
-        case .column: "rectangle.split.1x2"
-        case .focus: "squares.below.rectangle"
-        }
+        placement?.symbolName ?? "wand.and.stars"
     }
 }
 
@@ -155,7 +151,8 @@ extension DisplayCanvas.Placement {
         switch self {
         case .row: "左右"
         case .column: "上下"
-        case .focusBelow, .focusRight: "大小"
+        case .focusRow: "大小・左右"
+        case .focusColumn: "大小・上下"
         }
     }
 
@@ -163,7 +160,8 @@ extension DisplayCanvas.Placement {
         switch self {
         case .row: "rectangle.split.2x1"
         case .column: "rectangle.split.1x2"
-        case .focusBelow, .focusRight: "squares.below.rectangle"
+        case .focusRow: "squares.leading.rectangle"
+        case .focusColumn: "squares.below.rectangle"
         }
     }
 }

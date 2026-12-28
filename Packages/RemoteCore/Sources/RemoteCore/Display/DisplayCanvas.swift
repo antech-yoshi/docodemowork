@@ -15,8 +15,11 @@ public struct DisplayCanvas: Equatable, Sendable {
         case row
         /// 上下に並べる（接続先の配置の左のディスプレイを上に）
         case column
-        /// 1枚を大きく、ほかを小さく並べる
-        case focus
+        /// 左右に並べて、1枚を大きく、ほかを小さく映す（並ぶ順は row と同じ）
+        case focusRow
+        /// 上下に並べて、1枚を大きく、ほかを小さく映す（並ぶ順は column と同じ）。
+        /// 保存する値は、左右と上下に分ける前の「大小に並べる」と同じにして、選んでいた設定を引き継ぐ
+        case focusColumn = "focus"
 
         public var id: String { rawValue }
 
@@ -25,7 +28,19 @@ public struct DisplayCanvas: Equatable, Sendable {
             case .automatic: "自動（大きく映る向き）"
             case .row: "左右に並べる"
             case .column: "上下に並べる"
-            case .focus: "大小に並べる"
+            case .focusRow: "大小に並べる（左右）"
+            case .focusColumn: "大小に並べる（上下）"
+            }
+        }
+
+        /// 決まっている置き方（自動は、映す範囲を見て決めるので nil）
+        public var placement: Placement? {
+            switch self {
+            case .automatic: nil
+            case .row: .row
+            case .column: .column
+            case .focusRow: .focusRow
+            case .focusColumn: .focusColumn
             }
         }
     }
@@ -34,10 +49,10 @@ public struct DisplayCanvas: Equatable, Sendable {
     public enum Placement: String, Equatable, Sendable {
         case row
         case column
-        /// 大きいディスプレイの下に、小さいディスプレイを横に並べる
-        case focusBelow
-        /// 大きいディスプレイの右に、小さいディスプレイを縦に並べる
-        case focusRight
+        /// 左右に並べて、1枚だけ大きい
+        case focusRow
+        /// 上下に並べて、1枚だけ大きい
+        case focusColumn
     }
 
     public struct Display: Equatable, Sendable {
@@ -77,8 +92,7 @@ public struct DisplayCanvas: Equatable, Sendable {
     ///   - displays: 並べるディスプレイ
     ///   - arrangement: 並べ方
     ///   - focus: 大小に並べるときに大きく映すディスプレイ（nil や見つからないときは、いちばん左のディスプレイ）
-    ///   - container: 映す範囲の大きさ。自動のときは左右と上下のうち、大小のときは小さいディスプレイを下と右のどちらに置くかを、
-    ///     この範囲に収めたときに大きく映る方で決める
+    ///   - container: 映す範囲の大きさ。自動のときは左右と上下のうち、この範囲に収めたときに大きく映る方にする
     public static func layout(
         _ displays: [Display], arrangement: Arrangement, focus: UInt32? = nil, container: CGSize
     ) -> DisplayCanvas? {
@@ -100,82 +114,47 @@ public struct DisplayCanvas: Equatable, Sendable {
             let sideBySide = row(ordered)
             let stacked = column(ordered)
             return stacked.scale(fitting: container) > sideBySide.scale(fitting: container) * 1.01 ? stacked : sideBySide
-        case .focus:
-            let main = ordered.first { $0.id == focus } ?? ordered[0]
-            let others = ordered.filter { $0.id != main.id }
-            guard !others.isEmpty else { return row(ordered) }
-            let below = focused(main, others, below: true)
-            let right = focused(main, others, below: false)
-            // 大きく映すディスプレイは、どちらの置き方でもキャンバスの中で同じ大きさなので、キャンバスの縮み方で比べればよい
-            return right.scale(fitting: container) > below.scale(fitting: container) * 1.01 ? right : below
+        case .focusRow, .focusColumn:
+            // 1枚だけなら、大小の区別がない
+            guard ordered.count > 1 else { return row(ordered) }
+            let main = (ordered.first { $0.id == focus } ?? ordered[0]).id
+            return arrangement == .focusRow ? row(ordered, focus: main) : column(ordered, focus: main)
         }
     }
 
-    /// 左右に並べる（高さの違うディスプレイは上下の中央にそろえる）
-    private static func row(_ displays: [Display]) -> DisplayCanvas {
-        let height = displays.map(\.size.height).max() ?? 0
+    /// 左右に並べる（高さの違うディスプレイは上下の中央にそろえる）。
+    /// focus があれば、そのディスプレイだけを大きく、ほかを小さくする（並ぶ順は変えない）
+    private static func row(_ displays: [Display], focus: UInt32? = nil) -> DisplayCanvas {
+        let sizes = displays.map { shownSize($0, focus: focus) }
+        let height = sizes.map(\.height).max() ?? 0
         var x: CGFloat = 0
-        let tiles = displays.map { display -> Tile in
-            defer { x += display.size.width + gap }
-            return Tile(id: display.id, frame: CGRect(
-                x: x, y: (height - display.size.height) / 2, width: display.size.width, height: display.size.height
-            ))
+        let tiles = zip(displays, sizes).map { display, size -> Tile in
+            defer { x += size.width + gap }
+            return Tile(id: display.id, frame: CGRect(origin: CGPoint(x: x, y: (height - size.height) / 2), size: size))
         }
-        return DisplayCanvas(size: CGSize(width: x - gap, height: height), tiles: tiles, placement: .row, focus: nil)
+        return DisplayCanvas(
+            size: CGSize(width: x - gap, height: height), tiles: tiles, placement: focus == nil ? .row : .focusRow, focus: focus
+        )
     }
 
-    /// 上下に並べる（幅の違うディスプレイは左右の中央にそろえる）
-    private static func column(_ displays: [Display]) -> DisplayCanvas {
-        let width = displays.map(\.size.width).max() ?? 0
+    /// 上下に並べる（幅の違うディスプレイは左右の中央にそろえる）。focus の扱いは row と同じ
+    private static func column(_ displays: [Display], focus: UInt32? = nil) -> DisplayCanvas {
+        let sizes = displays.map { shownSize($0, focus: focus) }
+        let width = sizes.map(\.width).max() ?? 0
         var y: CGFloat = 0
-        let tiles = displays.map { display -> Tile in
-            defer { y += display.size.height + gap }
-            return Tile(id: display.id, frame: CGRect(
-                x: (width - display.size.width) / 2, y: y, width: display.size.width, height: display.size.height
-            ))
+        let tiles = zip(displays, sizes).map { display, size -> Tile in
+            defer { y += size.height + gap }
+            return Tile(id: display.id, frame: CGRect(origin: CGPoint(x: (width - size.width) / 2, y: y), size: size))
         }
-        return DisplayCanvas(size: CGSize(width: width, height: y - gap), tiles: tiles, placement: .column, focus: nil)
+        return DisplayCanvas(
+            size: CGSize(width: width, height: y - gap), tiles: tiles, placement: focus == nil ? .column : .focusColumn, focus: focus
+        )
     }
 
-    /// 1枚（main）を大きく、残りを小さくして、下（below）か右に並べる
-    private static func focused(_ main: Display, _ others: [Display], below: Bool) -> DisplayCanvas {
-        let small = others.map { CGSize(width: $0.size.width * smallScale, height: $0.size.height * smallScale) }
-        var tiles: [Tile] = []
-        let size: CGSize
-        if below {
-            let stripWidth = small.reduce(0) { $0 + $1.width } + gap * CGFloat(small.count - 1)
-            let stripHeight = small.map(\.height).max() ?? 0
-            let width = max(main.size.width, stripWidth)
-            tiles.append(Tile(id: main.id, frame: CGRect(
-                x: (width - main.size.width) / 2, y: 0, width: main.size.width, height: main.size.height
-            )))
-            let top = main.size.height + gap
-            var x = (width - stripWidth) / 2
-            for (display, smallSize) in zip(others, small) {
-                tiles.append(Tile(id: display.id, frame: CGRect(
-                    x: x, y: top + (stripHeight - smallSize.height) / 2, width: smallSize.width, height: smallSize.height
-                )))
-                x += smallSize.width + gap
-            }
-            size = CGSize(width: width, height: top + stripHeight)
-        } else {
-            let stripHeight = small.reduce(0) { $0 + $1.height } + gap * CGFloat(small.count - 1)
-            let stripWidth = small.map(\.width).max() ?? 0
-            let height = max(main.size.height, stripHeight)
-            tiles.append(Tile(id: main.id, frame: CGRect(
-                x: 0, y: (height - main.size.height) / 2, width: main.size.width, height: main.size.height
-            )))
-            let left = main.size.width + gap
-            var y = (height - stripHeight) / 2
-            for (display, smallSize) in zip(others, small) {
-                tiles.append(Tile(id: display.id, frame: CGRect(
-                    x: left + (stripWidth - smallSize.width) / 2, y: y, width: smallSize.width, height: smallSize.height
-                )))
-                y += smallSize.height + gap
-            }
-            size = CGSize(width: left + stripWidth, height: height)
-        }
-        return DisplayCanvas(size: size, tiles: tiles, placement: below ? .focusBelow : .focusRight, focus: main.id)
+    /// キャンバスの中での大きさ（大小に並べるとき、大きく映すディスプレイのほかは smallScale 倍）
+    private static func shownSize(_ display: Display, focus: UInt32?) -> CGSize {
+        let scale = focus == nil || display.id == focus ? 1 : smallScale
+        return CGSize(width: display.size.width * scale, height: display.size.height * scale)
     }
 
     /// container に縦横比を保って収めたときの縮尺（キャンバスの 1 が何ポイントになるか）
