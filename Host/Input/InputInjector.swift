@@ -22,6 +22,8 @@ final class InputInjector: @unchecked Sendable {
     private var momentumTimer: DispatchSourceTimer?
     private var missionControlOpenedAt: CFTimeInterval?
     private let inputSourceGuard = InputSourceGuard()
+    private var languageKeys = LanguageKeyGuard()
+    private var releaseItem: DispatchWorkItem?
 
     /// テスト映像モード：本物の入力イベントは送らず、仮想のポインターで動きだけを再現する
     private let simulated = HostSettings.testPattern
@@ -65,6 +67,12 @@ final class InputInjector: @unchecked Sendable {
 
     func handle(_ control: ControlMessage, onNotice: @escaping (Notice) -> Void) {
         queue.async { [self] in
+            switch control {
+            case .text, .keyCombo, .systemAction, .scrollFling, .releaseAll:
+                languageKeys.interrupted()
+                postPendingRelease()
+            default: break
+            }
             switch control {
             case let .text(text): type(text)
             case let .keyCombo(combo): press(combo)
@@ -163,6 +171,8 @@ final class InputInjector: @unchecked Sendable {
     // MARK: - クリック
 
     private func mouseButton(_ button: MouseButton, isDown: Bool, modifiers: KeyModifiers) {
+        languageKeys.interrupted()
+        postPendingRelease()
         stopMomentum()
         missionControlOpenedAt = nil
         let location = currentLocation()
@@ -207,6 +217,7 @@ final class InputInjector: @unchecked Sendable {
     // MARK: - スクロール
 
     private func scroll(dx: Double, dy: Double, phase: ScrollPhase) {
+        postPendingRelease()
         if phase == .began || phase == .none { stopMomentum() }
         if phase == .began || phase == .ended { simulate("スクロール \(phase == .began ? "開始" : "終了") dx=\(Int(dx)) dy=\(Int(dy))") }
         switch phase {
@@ -276,17 +287,66 @@ final class InputInjector: @unchecked Sendable {
     private func key(_ code: UInt16, isDown: Bool, modifiers: KeyModifiers) {
         missionControlOpenedAt = nil
         if let flag = MacKey.modifierFlag(for: code) {
+            postPendingRelease()
             if flag == .capsLock {
+                languageKeys.interrupted()
                 postKey(code, isDown: isDown, flags: heldModifiers.union(modifiers))
                 return
             }
-            if isDown { heldModifiers.insert(flag) } else { heldModifiers.remove(flag) }
+            if isDown {
+                heldModifiers.insert(flag)
+                languageKeys.modifierPressed(code)
+            } else {
+                heldModifiers.remove(flag)
+                if languageKeys.modifierReleased(code, othersHeld: !heldModifiers.isEmpty) {
+                    schedulePendingRelease()
+                    return
+                }
+            }
             postFlagsChanged(code, flags: heldModifiers)
             return
         }
-        if isDown { keysDown.insert(code) } else { keysDown.remove(code) }
+        if isDown {
+            languageKeys.interrupted()
+            if languageKeys.pendingRelease != nil {
+                if MacKey.isLanguageKey(code) {
+                    postPendingRelease(asTap: false)
+                } else {
+                    postPendingRelease()
+                    // この Mac のアプリが単独押しをかなに置き換えるときに、次の文字より先に届くようにする
+                    Thread.sleep(forTimeInterval: 0.005)
+                }
+            }
+            guard languageKeys.acceptsKeyDown(code, at: CACurrentMediaTime()) else { return }
+            keysDown.insert(code)
+        } else {
+            languageKeys.keyReleased(code)
+            keysDown.remove(code)
+        }
         postKey(code, isDown: isDown, flags: heldModifiers.union(modifiers))
         if isDown { simulate("キー code=\(code) \(heldModifiers.union(modifiers).symbols)") }
+    }
+
+    /// 単独で押した修飾キーの「離す」を、すぐ後に英数・かなが届くかどうか分かるまで待つ（`LanguageKeyGuard` を参照）
+    private func schedulePendingRelease() {
+        releaseItem?.cancel()
+        let item = DispatchWorkItem { [weak self] in self?.postPendingRelease() }
+        releaseItem = item
+        queue.asyncAfter(deadline: .now() + LanguageKeyGuard.releaseDelay, execute: item)
+    }
+
+    /// 待っていた「離す」を送る。asTap が false なら、この Mac のアプリに単独押しと見なされないように、
+    /// 離す前に別の修飾キーを押して離す（操作する側で英数・かなに置き換え済みのとき）。
+    private func postPendingRelease(asTap: Bool = true) {
+        releaseItem?.cancel()
+        releaseItem = nil
+        guard let code = languageKeys.takePendingRelease(), let flag = MacKey.modifierFlag(for: code) else { return }
+        if !asTap {
+            let (other, otherFlag): (UInt16, KeyModifiers) = flag == .shift ? (MacKey.control, .control) : (MacKey.shift, .shift)
+            postFlagsChanged(other, flags: [flag, otherFlag])
+            postFlagsChanged(other, flags: flag)
+        }
+        postFlagsChanged(code, flags: heldModifiers)
     }
 
     private func postKey(_ code: UInt16, isDown: Bool, flags: KeyModifiers) {
@@ -483,6 +543,8 @@ final class InputInjector: @unchecked Sendable {
     // MARK: - 解放
 
     private func releaseAllLocked() {
+        postPendingRelease()
+        languageKeys = LanguageKeyGuard()
         stopMomentum()
         let location = currentLocation()
         for button in buttonsDown {

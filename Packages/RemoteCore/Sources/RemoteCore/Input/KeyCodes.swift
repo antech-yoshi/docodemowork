@@ -126,6 +126,9 @@ public enum MacKey {
 
     public static func isArrow(_ code: UInt16) -> Bool { (leftArrow...upArrow).contains(code) }
 
+    /// 日本語入力を切り替えるキー（英数・かな）
+    public static func isLanguageKey(_ code: UInt16) -> Bool { code == jisEisu || code == jisKana }
+
     /// 実キーボードでは fn フラグ付きで届くキー（矢印・ファンクション・Home/End など）
     public static func carriesFunctionFlag(_ code: UInt16) -> Bool {
         isArrow(code) || functionKeys.contains(code) || [help, home, pageUp, forwardDelete, end, pageDown].contains(code)
